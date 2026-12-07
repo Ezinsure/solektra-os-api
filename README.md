@@ -30,7 +30,16 @@ npm install
 npx prisma migrate dev
 ```
 
-4. Start the API:
+4. Optional local administrator, read from the environment and created once:
+
+```text
+ADMIN_EMAIL=admin@solektra.rw
+ADMIN_PASSWORD=a-password-with-letters-and-a-number
+```
+
+The password is not stored in Git. Set it in `.env` before the first start.
+
+5. Start the API:
 
 ```bash
 npm run start:dev

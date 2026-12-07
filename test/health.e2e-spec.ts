@@ -22,13 +22,15 @@ describe("Platform shell (e2e)", () => {
       env: process.env,
     });
 
-    app = await NestFactory.create(AppModule, { logger: false });
+    app = await NestFactory.create(AppModule, { logger: ["error"], abortOnError: false });
     configureApp(app);
     await app.init();
   });
 
   afterAll(async () => {
-    await app.close();
+    if (app) {
+      await app.close();
+    }
   });
 
   it("GET /api/v1/health reports a live database", async () => {

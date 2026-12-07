@@ -6,3 +6,20 @@ declare module "express-session" {
     userId?: string;
   }
 }
+
+export interface CurrentUser {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  status: string;
+  timezone: string;
+}
+
+declare global {
+  namespace Express {
+    interface Request {
+      currentUser?: CurrentUser;
+    }
+  }
+}

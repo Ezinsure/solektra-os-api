@@ -24,11 +24,12 @@ export class PrismaSessionStore extends Store {
   set(sid: string, session: SessionData, callback?: Callback): void {
     const expiresAt = this.expiresAt(session);
     const data = JSON.parse(JSON.stringify(session)) as object;
+    const userId = session.userId ?? null;
     this.prisma.session
       .upsert({
         where: { sid },
-        create: { sid, data, expiresAt },
-        update: { data, expiresAt },
+        create: { sid, data, expiresAt, userId },
+        update: { data, expiresAt, userId },
       })
       .then(() => callback?.())
       .catch((error: unknown) => callback?.(error));
