@@ -289,6 +289,14 @@ enum MemberRole {
   MEMBER
 }
 
+enum ProjectHealth {
+  HEALTHY
+  AT_RISK
+  DELAYED
+  ON_HOLD
+  COMPLETED
+}
+
 model Project {
   id             String          @id @default(uuid()) @db.Uuid
   departmentId   String          @map("department_id") @db.Uuid
@@ -302,6 +310,8 @@ model Project {
   startDate      DateTime?       @map("start_date") @db.Date
   targetDate     DateTime?       @map("target_date") @db.Date
   nextNumber     Int             @default(1) @map("next_number")
+  healthOverride ProjectHealth?  @map("health_override")
+  healthNote     String?         @map("health_note")
   createdAt      DateTime        @default(now()) @map("created_at")
   updatedAt      DateTime        @updatedAt @map("updated_at")
   department     Department      @relation(fields: [departmentId], references: [id])
@@ -352,6 +362,7 @@ model WorkItem {
   environment        String?
   resolution         BugResolution  @default(NONE)
   rank               Int            @default(0)
+  completedAt        DateTime?      @map("completed_at")
   createdAt          DateTime       @default(now()) @map("created_at")
   updatedAt          DateTime       @updatedAt @map("updated_at")
   project            Project        @relation(fields: [projectId], references: [id])

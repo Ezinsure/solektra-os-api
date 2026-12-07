@@ -7,11 +7,12 @@ import { ConfigModule } from "./config/config.module";
 import { PrismaModule } from "./database/prisma.module";
 import { CollaborationModule } from "./collaboration/collaboration.module";
 import { EngineeringModule } from "./engineering/engineering.module";
+import { ReportingModule } from "./reporting/reporting.module";
 import { HealthModule } from "./health/health.module";
 import { PlatformModule } from "./platform/platform.module";
 
 @Module({
-  imports: [ConfigModule, PrismaModule, HealthModule, AuthModule, PlatformModule, CollaborationModule, EngineeringModule],
+  imports: [ConfigModule, PrismaModule, HealthModule, AuthModule, PlatformModule, CollaborationModule, EngineeringModule, ReportingModule],
   providers: [
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },

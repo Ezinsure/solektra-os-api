@@ -234,6 +234,13 @@ export class EngineeringService {
         throw new ForbiddenException("You do not have permission to assign this work.");
       }
     }
+    const complete = new Set(["DONE", "RESOLVED", "CLOSED"]);
+    const completedAt =
+      input.status === undefined
+        ? undefined
+        : complete.has(input.status)
+          ? item.completedAt ?? new Date()
+          : null;
     const updated = await this.prisma.workItem.update({
       where: { id },
       data: {
@@ -245,6 +252,7 @@ export class EngineeringService {
         complexity: input.complexity,
         rank: input.rank,
         resolution: input.resolution,
+        completedAt,
         dueDate: input.dueDate === undefined ? undefined : input.dueDate ? new Date(input.dueDate) : null,
       },
       include: workInclude,
