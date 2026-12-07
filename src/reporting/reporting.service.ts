@@ -26,27 +26,29 @@ export class ReportingService {
     const today = kigaliStartOfDay();
     const upcoming = new Date(today.getTime() + 7 * 24 * 60 * 60 * 1000);
     const department = scope === "all" ? {} : { project: { departmentId: { in: scope } } };
-    const assigned = await this.prisma.workItem.findMany({
-      where: { assigneeId: actorId, status: { notIn: COMPLETE }, ...department },
-      include: { project: { select: { key: true, name: true } } },
-      orderBy: [{ dueDate: "asc" }, { updatedAt: "desc" }],
-    });
-    const reviews = await this.prisma.contribution.findMany({
-      where: {
-        OR: [
-          { reviewerId: actorId, status: "UNDER_REVIEW" },
-          { authorId: actorId, status: "CHANGES_REQUESTED" },
-        ],
-      },
-      orderBy: { updatedAt: "desc" },
-      select: { id: true, title: true, status: true },
-    });
-    const activity = await this.prisma.activity.findMany({
-      where: { OR: [{ actorId }, { workItem: { assigneeId: actorId } }] },
-      orderBy: { createdAt: "desc" },
-      take: 8,
-      include: { actor: person },
-    });
+    const [assigned, reviews, activity] = await Promise.all([
+      this.prisma.workItem.findMany({
+        where: { assigneeId: actorId, status: { notIn: COMPLETE }, ...department },
+        include: { project: { select: { key: true, name: true } } },
+        orderBy: [{ dueDate: "asc" }, { updatedAt: "desc" }],
+      }),
+      this.prisma.contribution.findMany({
+        where: {
+          OR: [
+            { reviewerId: actorId, status: "UNDER_REVIEW" },
+            { authorId: actorId, status: "CHANGES_REQUESTED" },
+          ],
+        },
+        orderBy: { updatedAt: "desc" },
+        select: { id: true, title: true, status: true },
+      }),
+      this.prisma.activity.findMany({
+        where: { OR: [{ actorId }, { workItem: { assigneeId: actorId } }] },
+        orderBy: { createdAt: "desc" },
+        take: 8,
+        include: { actor: person },
+      }),
+    ]);
     const present = assigned.map((item) => ({
       id: item.id,
       reference: `${item.project.key}-${item.number}`,

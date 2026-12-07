@@ -90,14 +90,16 @@ export class AuthService {
       include: {
         departmentMemberships: { include: { department: true } },
         teamMemberships: { include: { team: true } },
-        roleAssignments: { include: { role: true, department: true, team: true } },
+        roleAssignments: {
+          include: {
+            role: { include: { permissions: { include: { permission: true } } } },
+            department: true,
+            team: true,
+          },
+        },
       },
     });
-    const permissions = await this.prisma.userRole.findMany({
-      where: { userId },
-      include: { role: { include: { permissions: { include: { permission: true } } } } },
-    });
-    const grants = permissions.flatMap((assignment) =>
+    const grants = user.roleAssignments.flatMap((assignment) =>
       assignment.role.permissions.map((link) => ({
         permission: link.permission.key,
         departmentId: assignment.departmentId,

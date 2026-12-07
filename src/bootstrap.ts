@@ -30,7 +30,7 @@ export function configureApp(app: INestApplication): void {
       secret: env.SESSION_SECRET,
       resave: false,
       saveUninitialized: false,
-      rolling: true,
+      rolling: false,
       cookie: {
         httpOnly: true,
         secure: env.NODE_ENV === "production",
