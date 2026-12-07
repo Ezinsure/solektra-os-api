@@ -43,6 +43,9 @@ model Department {
   memberships    DepartmentMembership[]
   roleAssignments UserRole[]
   projects       Project[]
+  meetings       Meeting[]
+  contributions  Contribution[]
+  requirements   Requirement[]
 
   @@unique([organizationId, code])
   @@map("departments")
@@ -58,6 +61,7 @@ model Team {
   department   Department       @relation(fields: [departmentId], references: [id])
   memberships  TeamMembership[]
   roleAssignments UserRole[]
+  meetings     Meeting[]
 
   @@unique([departmentId, name])
   @@map("teams")
@@ -86,6 +90,15 @@ model User {
   reportedWork       WorkItem[]             @relation("WorkReporter")
   comments           Comment[]
   activities         Activity[]
+  organizedMeetings  Meeting[]              @relation("MeetingOrganizer")
+  meetingParticipations MeetingParticipant[]
+  authoredContributions Contribution[]      @relation("ContributionAuthor")
+  reviewedContributions Contribution[]      @relation("ContributionReviewer")
+  contributionComments ContributionComment[]
+  reviewEvents       ReviewEvent[]
+  notifications      Notification[]
+  recordedDecisions  Decision[]
+  conversions        RequirementConversion[]
 
   @@map("users")
 }
@@ -296,6 +309,9 @@ model Project {
   createdBy      User            @relation("ProjectCreator", fields: [createdById], references: [id])
   members        ProjectMember[]
   items          WorkItem[]
+  meetings       Meeting[]
+  contributions  Contribution[]
+  requirements   Requirement[]
 
   @@unique([departmentId, key])
   @@map("projects")
@@ -345,6 +361,7 @@ model WorkItem {
   activities         Activity[]
   blockedBy          WorkDependency[] @relation("BlockedItem")
   blocking           WorkDependency[] @relation("BlockingItem")
+  requirementLinks   RequirementWork[]
 
   @@unique([projectId, number])
   @@index([status])
@@ -389,4 +406,231 @@ model Activity {
 
   @@index([workItemId, createdAt])
   @@map("activities")
+}
+
+enum MeetingStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum ContributionStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  CHANGES_REQUESTED
+  APPROVED
+  REJECTED
+}
+
+enum RequirementStatus {
+  APPROVED
+  IN_PROGRESS
+  COMPLETED
+  DEFERRED
+  CANCELLED
+}
+
+model MeetingType {
+  id       String    @id @default(uuid()) @db.Uuid
+  key      String    @unique
+  name     String
+  meetings Meeting[]
+
+  @@map("meeting_types")
+}
+
+model ContributionType {
+  id            String         @id @default(uuid()) @db.Uuid
+  key           String         @unique
+  name          String
+  actionable    Boolean        @default(false)
+  contributions Contribution[]
+
+  @@map("contribution_types")
+}
+
+model Meeting {
+  id            String               @id @default(uuid()) @db.Uuid
+  departmentId  String               @map("department_id") @db.Uuid
+  projectId     String?              @map("project_id") @db.Uuid
+  teamId        String?              @map("team_id") @db.Uuid
+  typeId        String               @map("type_id") @db.Uuid
+  title         String
+  description   String?
+  notes         String?
+  location      String?
+  startsAt      DateTime             @map("starts_at")
+  endsAt        DateTime?            @map("ends_at")
+  status        MeetingStatus        @default(SCHEDULED)
+  organizerId   String               @map("organizer_id") @db.Uuid
+  createdAt     DateTime             @default(now()) @map("created_at")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
+  department    Department           @relation(fields: [departmentId], references: [id])
+  project       Project?             @relation(fields: [projectId], references: [id])
+  team          Team?                @relation(fields: [teamId], references: [id])
+  type          MeetingType          @relation(fields: [typeId], references: [id])
+  organizer     User                 @relation("MeetingOrganizer", fields: [organizerId], references: [id])
+  participants  MeetingParticipant[]
+  agendaItems   AgendaItem[]
+  decisions     Decision[]
+  contributions Contribution[]
+
+  @@index([departmentId, startsAt])
+  @@map("meetings")
+}
+
+model MeetingParticipant {
+  meetingId String   @map("meeting_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+  meeting   Meeting  @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id])
+
+  @@id([meetingId, userId])
+  @@map("meeting_participants")
+}
+
+model AgendaItem {
+  id        String  @id @default(uuid()) @db.Uuid
+  meetingId String  @map("meeting_id") @db.Uuid
+  position  Int
+  title     String
+  notes     String?
+  meeting   Meeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+
+  @@index([meetingId, position])
+  @@map("agenda_items")
+}
+
+model Decision {
+  id           String   @id @default(uuid()) @db.Uuid
+  meetingId    String   @map("meeting_id") @db.Uuid
+  title        String
+  description  String?
+  recordedById String   @map("recorded_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+  meeting      Meeting  @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  recordedBy   User     @relation(fields: [recordedById], references: [id])
+
+  @@index([meetingId])
+  @@map("decisions")
+}
+
+model Contribution {
+  id           String                @id @default(uuid()) @db.Uuid
+  departmentId String                @map("department_id") @db.Uuid
+  meetingId    String?               @map("meeting_id") @db.Uuid
+  projectId    String?               @map("project_id") @db.Uuid
+  typeId       String                @map("type_id") @db.Uuid
+  authorId     String                @map("author_id") @db.Uuid
+  reviewerId   String?               @map("reviewer_id") @db.Uuid
+  title        String
+  description  String
+  status       ContributionStatus    @default(SUBMITTED)
+  reviewNotes  String?               @map("review_notes")
+  approvedAt   DateTime?             @map("approved_at")
+  createdAt    DateTime              @default(now()) @map("created_at")
+  updatedAt    DateTime              @updatedAt @map("updated_at")
+  department   Department            @relation(fields: [departmentId], references: [id])
+  meeting      Meeting?              @relation(fields: [meetingId], references: [id])
+  project      Project?              @relation(fields: [projectId], references: [id])
+  type         ContributionType      @relation(fields: [typeId], references: [id])
+  author       User                  @relation("ContributionAuthor", fields: [authorId], references: [id])
+  reviewer     User?                 @relation("ContributionReviewer", fields: [reviewerId], references: [id])
+  reviews      ReviewEvent[]
+  comments     ContributionComment[]
+  requirement  Requirement?
+
+  @@index([departmentId, status])
+  @@index([authorId])
+  @@map("contributions")
+}
+
+model ReviewEvent {
+  id             String             @id @default(uuid()) @db.Uuid
+  contributionId String             @map("contribution_id") @db.Uuid
+  actorId        String             @map("actor_id") @db.Uuid
+  fromStatus     ContributionStatus @map("from_status")
+  toStatus       ContributionStatus @map("to_status")
+  notes          String?
+  createdAt      DateTime           @default(now()) @map("created_at")
+  contribution   Contribution       @relation(fields: [contributionId], references: [id], onDelete: Cascade)
+  actor          User               @relation(fields: [actorId], references: [id])
+
+  @@index([contributionId, createdAt])
+  @@map("review_events")
+}
+
+model ContributionComment {
+  id             String       @id @default(uuid()) @db.Uuid
+  contributionId String       @map("contribution_id") @db.Uuid
+  authorId       String       @map("author_id") @db.Uuid
+  body           String
+  createdAt      DateTime     @default(now()) @map("created_at")
+  contribution   Contribution @relation(fields: [contributionId], references: [id], onDelete: Cascade)
+  author         User         @relation(fields: [authorId], references: [id])
+
+  @@index([contributionId])
+  @@map("contribution_comments")
+}
+
+model Requirement {
+  id             String            @id @default(uuid()) @db.Uuid
+  contributionId String            @unique @map("contribution_id") @db.Uuid
+  departmentId   String            @map("department_id") @db.Uuid
+  projectId      String?           @map("project_id") @db.Uuid
+  authorId       String            @map("author_id") @db.Uuid
+  reviewerId     String            @map("reviewer_id") @db.Uuid
+  title          String
+  description    String
+  actionable     Boolean
+  status         RequirementStatus @default(APPROVED)
+  createdAt      DateTime          @default(now()) @map("created_at")
+  updatedAt      DateTime          @updatedAt @map("updated_at")
+  contribution   Contribution      @relation(fields: [contributionId], references: [id])
+  department     Department        @relation(fields: [departmentId], references: [id])
+  project        Project?          @relation(fields: [projectId], references: [id])
+  links          RequirementWork[]
+  conversion     RequirementConversion?
+
+  @@index([departmentId, status])
+  @@map("requirements")
+}
+
+model RequirementConversion {
+  requirementId String      @id @map("requirement_id") @db.Uuid
+  workItemId    String      @unique @map("work_item_id") @db.Uuid
+  convertedById String      @map("converted_by_id") @db.Uuid
+  createdAt     DateTime    @default(now()) @map("created_at")
+  requirement   Requirement @relation(fields: [requirementId], references: [id])
+  convertedBy   User        @relation(fields: [convertedById], references: [id])
+
+  @@map("requirement_conversions")
+}
+
+model RequirementWork {
+  requirementId String      @map("requirement_id") @db.Uuid
+  workItemId    String      @map("work_item_id") @db.Uuid
+  createdAt     DateTime    @default(now()) @map("created_at")
+  requirement   Requirement @relation(fields: [requirementId], references: [id])
+  workItem      WorkItem    @relation(fields: [workItemId], references: [id])
+
+  @@id([requirementId, workItemId])
+  @@map("requirement_work")
+}
+
+model Notification {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  title        String
+  body         String
+  resourceType String    @map("resource_type")
+  resourceId   String?   @map("resource_id")
+  readAt       DateTime? @map("read_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  user         User      @relation(fields: [userId], references: [id])
+
+  @@index([userId, readAt])
+  @@map("notifications")
 }

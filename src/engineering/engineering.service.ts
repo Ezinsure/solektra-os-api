@@ -8,6 +8,7 @@ import {
 import { Prisma, WorkKind, WorkStatus } from "@prisma/client";
 import { PrismaService } from "../database/prisma.service";
 import { AccessGrant, grantAllows } from "../platform/access/catalog";
+import { CollaborationService } from "../collaboration/collaboration.service";
 import { AccessService } from "../platform/access/access.service";
 import { AuditService } from "../platform/audit/audit.service";
 
@@ -20,6 +21,7 @@ export class EngineeringService {
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly collaboration: CollaborationService,
   ) {}
 
   async listProjects(actorId: string) {
@@ -254,6 +256,12 @@ export class EngineeringService {
       await this.prisma.activity.create({
         data: { workItemId: id, projectId: item.projectId, actorId, message: changes.join(" ") },
       });
+    }
+    if (input.status && input.status !== item.status) {
+      await this.collaboration.syncLinkedRequirements(id);
+    }
+    if (input.assigneeId && input.assigneeId !== item.assigneeId) {
+      await this.collaboration.notify(input.assigneeId, "Work was assigned to you", item.title, "work", id);
     }
     return { message: "Work item updated.", data: presentWork(updated) };
   }
