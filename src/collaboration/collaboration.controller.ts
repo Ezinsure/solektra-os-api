@@ -143,4 +143,16 @@ export class CollaborationController {
   markRead(@Req() request: Request, @Param("id", ParseUUIDPipe) id: string) {
     return this.collaboration.markRead(request.currentUser!.id, id);
   }
+
+  @RequirePermission("notifications.view")
+  @Get("notification-preferences")
+  preferences(@Req() request: Request) {
+    return this.collaboration.preferences(request.currentUser!.id);
+  }
+
+  @RequirePermission("notifications.view")
+  @Patch("notification-preferences")
+  updatePreferences(@Req() request: Request, @Body() body: { inApp: boolean; email: boolean }) {
+    return this.collaboration.updatePreferences(request.currentUser!.id, body);
+  }
 }

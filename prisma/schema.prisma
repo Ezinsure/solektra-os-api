@@ -46,6 +46,7 @@ model Department {
   meetings       Meeting[]
   contributions  Contribution[]
   requirements   Requirement[]
+  files          StoredFile[]
 
   @@unique([organizationId, code])
   @@map("departments")
@@ -99,6 +100,8 @@ model User {
   notifications      Notification[]
   recordedDecisions  Decision[]
   conversions        RequirementConversion[]
+  notificationPreference NotificationPreference?
+  uploadedFiles      StoredFile[]
 
   @@map("users")
 }
@@ -644,4 +647,31 @@ model Notification {
 
   @@index([userId, readAt])
   @@map("notifications")
+}
+
+model NotificationPreference {
+  userId String  @id @map("user_id") @db.Uuid
+  inApp  Boolean @default(true) @map("in_app")
+  email  Boolean @default(false)
+  user   User    @relation(fields: [userId], references: [id])
+
+  @@map("notification_preferences")
+}
+
+model StoredFile {
+  id           String     @id @default(uuid()) @db.Uuid
+  departmentId String     @map("department_id") @db.Uuid
+  uploadedById String     @map("uploaded_by_id") @db.Uuid
+  fileName     String     @map("file_name")
+  storageKey   String     @unique @map("storage_key")
+  mimeType     String     @map("mime_type")
+  sizeBytes    Int        @map("size_bytes")
+  resourceType String?    @map("resource_type")
+  resourceId   String?    @map("resource_id")
+  createdAt    DateTime   @default(now()) @map("created_at")
+  department   Department @relation(fields: [departmentId], references: [id])
+  uploadedBy   User       @relation(fields: [uploadedById], references: [id])
+
+  @@index([departmentId, createdAt])
+  @@map("stored_files")
 }

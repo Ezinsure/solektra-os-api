@@ -498,11 +498,35 @@ export class CollaborationService {
   }
 
   async notify(userId: string, title: string, body: string, resourceType: string, resourceId: string) {
+    const preference = await this.prisma.notificationPreference.findUnique({ where: { userId } });
+    if (preference?.email) {
+      const user = await this.prisma.user.findUnique({ where: { id: userId } });
+      if (user) {
+        await this.prisma.mailOutbox.create({ data: { toEmail: user.email, subject: title, body } });
+      }
+    }
+    if (preference && !preference.inApp) return null;
     const existing = await this.prisma.notification.findFirst({
       where: { userId, title, resourceType, resourceId, readAt: null },
     });
     if (existing) return existing;
     return this.prisma.notification.create({ data: { userId, title, body, resourceType, resourceId } });
+  }
+
+  async preferences(actorId: string) {
+    await this.access.departmentScope(actorId, "notifications.view");
+    const preference = await this.prisma.notificationPreference.findUnique({ where: { userId: actorId } });
+    return { message: "Notification preferences retrieved.", data: { inApp: preference?.inApp ?? true, email: preference?.email ?? false } };
+  }
+
+  async updatePreferences(actorId: string, input: { inApp: boolean; email: boolean }) {
+    await this.access.departmentScope(actorId, "notifications.view");
+    const preference = await this.prisma.notificationPreference.upsert({
+      where: { userId: actorId },
+      update: { inApp: input.inApp, email: input.email },
+      create: { userId: actorId, inApp: input.inApp, email: input.email },
+    });
+    return { message: "Notification preferences saved.", data: { inApp: preference.inApp, email: preference.email } };
   }
 
   private async requireMeeting(id: string) {

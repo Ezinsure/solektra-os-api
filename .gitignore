@@ -8,5 +8,5 @@ coverage/
 *.tsbuildinfo
 .prisma/
 prisma/*.db
-.DS_Store
+storage/
 Thumbs.db
