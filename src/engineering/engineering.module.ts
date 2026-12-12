@@ -1,11 +1,11 @@
 import { Module } from "@nestjs/common";
-import { CollaborationModule } from "../collaboration/collaboration.module";
+import { NotificationsModule } from "../notifications/notifications.module";
 import { PlatformModule } from "../platform/platform.module";
 import { EngineeringController } from "./engineering.controller";
 import { EngineeringService } from "./engineering.service";
 
 @Module({
-  imports: [PlatformModule, CollaborationModule],
+  imports: [PlatformModule, NotificationsModule],
   controllers: [EngineeringController],
   providers: [EngineeringService],
 })

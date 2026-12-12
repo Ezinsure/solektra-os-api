@@ -7,7 +7,7 @@ import {
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { Prisma, WorkStatus } from "@prisma/client";
-import { CollaborationService } from "../collaboration/collaboration.service";
+import { NotificationsService } from "../notifications/notifications.service";
 import { pageInfo, pageWindow, PageQueryDto } from "../common/pagination";
 import { PrismaService } from "../database/prisma.service";
 import { AccessService } from "../platform/access/access.service";
@@ -61,7 +61,7 @@ export class EngineeringService {
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
     private readonly audit: AuditService,
-    private readonly collaboration: CollaborationService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -571,7 +571,7 @@ export class EngineeringService {
     });
     if (assignee && assignee.id !== actorId) {
       this.afterCommit("notify the new assignee", () =>
-        this.collaboration.notify(assignee.id, "Work was assigned to you", input.title, "work", row.id),
+        this.notifications.notify(assignee.id, "Work was assigned to you", input.title, "work", row.id),
       );
     }
     return { message: "Work item created.", data: created };
@@ -626,9 +626,6 @@ export class EngineeringService {
       version: updated.version,
       updatedAt: updated.updatedAt,
     });
-    if (changes.status !== undefined) {
-      this.afterCommit("update linked requirements", () => this.collaboration.syncLinkedRequirements(id));
-    }
     if (changes.assigneeId !== undefined) {
       const newAssignee = changes.assigneeId;
       this.afterCommit("record the assignment", async () => {
@@ -641,7 +638,7 @@ export class EngineeringService {
           metadata: { from: item.assigneeId, to: newAssignee },
         });
         if (newAssignee && newAssignee !== actorId) {
-          await this.collaboration.notify(newAssignee, "Work was assigned to you", item.title, "work", id);
+          await this.notifications.notify(newAssignee, "Work was assigned to you", item.title, "work", id);
         }
       });
     }

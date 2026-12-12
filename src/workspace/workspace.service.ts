@@ -32,7 +32,7 @@ const SHARED_SERVICES = [
   "Identity and sessions",
   "Organization structure",
   "Central permissions",
-  "Meetings and contributions",
+  "Meetings",
   "Notifications",
   "Files",
   "Search",
@@ -95,14 +95,7 @@ export class WorkspaceService {
         where: { ...(meetingScope === "all" ? {} : { departmentId: { in: meetingScope } }), title: contains },
         take: 20,
       });
-      const contributions = await this.prisma.contribution.findMany({
-        where: { ...(meetingScope === "all" ? {} : { departmentId: { in: meetingScope } }), title: contains },
-        take: 20,
-      });
-      results.push(
-        ...meetings.map((meeting) => ({ type: "meeting", id: meeting.id, title: meeting.title, subtitle: "Meeting" })),
-        ...contributions.map((contribution) => ({ type: "contribution", id: contribution.id, title: contribution.title, subtitle: "Contribution" })),
-      );
+      results.push(...meetings.map((meeting) => ({ type: "meeting", id: meeting.id, title: meeting.title, subtitle: "Meeting" })));
     }
     return { message: "Search completed.", data: results };
   }

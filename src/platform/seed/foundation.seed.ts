@@ -36,6 +36,9 @@ export class FoundationSeed implements OnModuleInit {
       });
     }
 
+    // Permissions that are no longer in the catalog stop existing, and their role grants go with them.
+    await this.prisma.permission.deleteMany({ where: { key: { notIn: PERMISSIONS.map(([key]) => key) } } });
+
     for (const [key, definition] of Object.entries(ROLE_DEFINITIONS)) {
       const role = await this.prisma.role.upsert({
         where: { key },

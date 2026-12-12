@@ -27,21 +27,11 @@ export class ReportingService {
     const today = kigaliStartOfDay();
     const upcoming = new Date(today.getTime() + 7 * 24 * 60 * 60 * 1000);
     const department = scope === "all" ? {} : { project: { departmentId: { in: scope } } };
-    const [assigned, reviews, activity] = await Promise.all([
+    const [assigned, activity] = await Promise.all([
       this.prisma.workItem.findMany({
         where: { assigneeId: actorId, status: { notIn: COMPLETE }, ...department },
         include: { project: { select: { key: true, name: true } } },
         orderBy: [{ dueDate: "asc" }, { updatedAt: "desc" }],
-      }),
-      this.prisma.contribution.findMany({
-        where: {
-          OR: [
-            { reviewerId: actorId, status: "UNDER_REVIEW" },
-            { authorId: actorId, status: "CHANGES_REQUESTED" },
-          ],
-        },
-        orderBy: { updatedAt: "desc" },
-        select: { id: true, title: true, status: true },
       }),
       this.prisma.workItemHistory.findMany({
         where: { OR: [{ actorId }, { workItem: { assigneeId: actorId } }] },
@@ -66,7 +56,6 @@ export class ReportingService {
         overdue: present.filter((item) => item.dueDate && item.dueDate < today),
         upcoming: present.filter((item) => item.dueDate && item.dueDate >= today && item.dueDate < upcoming),
         blocked: present.filter((item) => item.status === "BLOCKED"),
-        pendingReviews: reviews,
         recentActivity: activity.map((entry) => ({
           id: entry.id,
           message: describeActivity(entry),

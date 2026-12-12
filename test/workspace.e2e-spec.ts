@@ -63,7 +63,7 @@ describe("Workspace services (e2e)", () => {
     expect(modules.body.data.note).toContain("approved specification");
 
     const preferences = await admin
-      .patch("/api/v1/collaboration/notification-preferences")
+      .patch("/api/v1/notifications/preferences")
       .set("x-csrf-token", token)
       .send({ inApp: true, email: false })
       .expect(200);
