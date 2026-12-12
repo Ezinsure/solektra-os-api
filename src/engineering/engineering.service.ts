@@ -40,6 +40,7 @@ const workInclude = {
   project: { select: { id: true, key: true, name: true, departmentId: true } },
   assignee: person,
   reporter: person,
+  sourceMeeting: { select: { id: true, title: true } },
   _count: { select: { comments: true } },
 } satisfies Prisma.WorkItemInclude;
 
@@ -481,7 +482,7 @@ export class EngineeringService {
     return { message: "Comments retrieved.", data: rows, pagination: pageInfo(page, limit, total) };
   }
 
-  async createWork(actorId: string, input: CreateWorkDto) {
+  async createWork(actorId: string, input: CreateWorkDto, source?: { meetingId: string; sectionId: string; pointId: string; label: string; meetingTitle: string }) {
     const permission = input.kind === "BUG" ? "bugs.create" : "tasks.create";
     const project = await this.requireProject(actorId, input.projectId);
     const grants = await this.access.assert(actorId, permission, { departmentId: project.departmentId });
@@ -511,7 +512,7 @@ export class EngineeringService {
         INSERT INTO work_items (
           id, project_id, number, kind, title, description, work_type, status, priority, severity,
           complexity, assignee_id, reporter_id, due_date, steps_to_reproduce, expected_behavior,
-          actual_behavior, environment, created_at, updated_at
+          actual_behavior, environment, source_meeting_id, source_section_id, source_point_id, created_at, updated_at
         )
         SELECT
           gen_random_uuid(), ${project.id}::uuid, allocated.number, ${input.kind}::"WorkKind", ${input.title},
@@ -520,13 +521,14 @@ export class EngineeringService {
           ${input.assigneeId ?? null}::uuid, ${actorId}::uuid, ${input.dueDate ?? null}::date,
           ${input.stepsToReproduce || null}::text, ${input.expectedBehavior || null}::text,
           ${input.actualBehavior || null}::text, ${input.environment || null}::text,
+          ${source?.meetingId ?? null}::uuid, ${source?.sectionId ?? null}::uuid, ${source?.pointId ?? null}::uuid,
           (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc')
         FROM allocated
         RETURNING id, number, created_at
       ),
       logged AS (
-        INSERT INTO work_item_history (id, work_item_id, project_id, actor_id, type, to_value, created_at)
-        SELECT gen_random_uuid(), created.id, ${project.id}::uuid, ${actorId}::uuid, 'CREATED', ${status}, created.created_at
+        INSERT INTO work_item_history (id, work_item_id, project_id, actor_id, type, to_value, reason, created_at)
+        SELECT gen_random_uuid(), created.id, ${project.id}::uuid, ${actorId}::uuid, 'CREATED', ${status}, ${source?.label ?? null}::text, created.created_at
         FROM created
       )
       SELECT created.id, created.number, created.created_at, users.first_name, users.last_name
@@ -562,6 +564,10 @@ export class EngineeringService {
       version: 1,
       blockedReason: null,
       completedAt: null,
+      sourceMeetingId: source?.meetingId ?? null,
+      sourceSectionId: source?.sectionId ?? null,
+      sourcePointId: source?.pointId ?? null,
+      sourceMeeting: source ? { id: source.meetingId, title: source.meetingTitle } : null,
       createdAt: row.created_at,
       updatedAt: row.created_at,
       project: { id: project.id, key: project.key, name: project.name, departmentId: project.departmentId },

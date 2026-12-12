@@ -8,5 +8,6 @@ import { EngineeringService } from "./engineering.service";
   imports: [PlatformModule, NotificationsModule],
   controllers: [EngineeringController],
   providers: [EngineeringService],
+  exports: [EngineeringService],
 })
 export class EngineeringModule {}
