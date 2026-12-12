@@ -216,6 +216,14 @@ describe("Engineering data foundation (e2e)", () => {
 
     const detail = await get(admin, `/engineering/work/${item.id}`).expect(200);
     expect(detail.body.data).toMatchObject({ version: 3, reference: item.reference, dependsOn: [], blocks: [] });
+    expect(detail.body.data.stageTimes.map((stage: { status: string }) => stage.status)).toEqual(["BACKLOG", "TODO"]);
+    expect(detail.body.data.stageTimes.every((stage: { seconds: number }) => stage.seconds >= 0)).toBe(true);
+
+    const finished = await createTask("Finished quickly");
+    await patch(admin, `/engineering/work/${finished.id}`, { version: 1, status: "DONE" }).expect(200);
+    const done = await get(admin, `/engineering/work/${finished.id}`).expect(200);
+    const doneStage = done.body.data.stageTimes.find((stage: { status: string }) => stage.status === "DONE");
+    expect(doneStage.seconds).toBe(0);
   });
 
   it("applies the workflow rules for blocked work and for closing bugs", async () => {

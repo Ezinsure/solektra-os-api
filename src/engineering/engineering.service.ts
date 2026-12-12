@@ -361,15 +361,19 @@ export class EngineeringService {
     const dependencyItem = {
       select: { id: true, number: true, title: true, status: true, project: { select: { key: true } } },
     } as const;
-    const item = await this.prisma.workItem.findFirst({
-      where: { id, ...workScope(scope) },
-      include: {
-        ...workInclude,
-        blockedBy: { include: { dependsOn: dependencyItem } },
-        blocking: { include: { workItem: dependencyItem } },
-      },
-      relationLoadStrategy: "join",
-    });
+    // The stage query only uses the id. Its result is discarded when the ticket is not visible.
+    const [item, stages] = await Promise.all([
+      this.prisma.workItem.findFirst({
+        where: { id, ...workScope(scope) },
+        include: {
+          ...workInclude,
+          blockedBy: { include: { dependsOn: dependencyItem } },
+          blocking: { include: { workItem: dependencyItem } },
+        },
+        relationLoadStrategy: "join",
+      }),
+      this.stageTimes(id),
+    ]);
     if (!item) {
       throw new NotFoundException("Work item not found.");
     }
@@ -386,8 +390,36 @@ export class EngineeringService {
         ...presentWork(rest),
         dependsOn: blockedBy.map((entry) => link(entry.dependsOn)),
         blocks: blocking.map((entry) => link(entry.workItem)),
+        stageTimes: stages,
       },
     };
+  }
+
+  /**
+   * Seconds spent in each stage, summed over every visit and listed in the order the stages were first
+   * entered. The clock stops once a ticket is in a finished stage.
+   */
+  private async stageTimes(workItemId: string) {
+    const rows = await this.prisma.$queryRaw<Array<{ status: string; seconds: number }>>(Prisma.sql`
+      SELECT status, SUM(seconds)::float8 AS seconds
+      FROM (
+        SELECT
+          to_value AS status,
+          MIN(created_at) OVER (PARTITION BY to_value) AS first_seen,
+          CASE
+            WHEN next_at IS NULL AND to_value IN ('DONE', 'RESOLVED', 'CLOSED') THEN 0
+            ELSE EXTRACT(EPOCH FROM (COALESCE(next_at, now() AT TIME ZONE 'utc') - created_at))
+          END AS seconds
+        FROM (
+          SELECT to_value, created_at, LEAD(created_at) OVER (ORDER BY created_at, id) AS next_at
+          FROM work_item_history
+          WHERE work_item_id = ${workItemId}::uuid AND type IN ('CREATED', 'STATUS')
+        ) AS steps
+      ) AS spans
+      GROUP BY status, first_seen
+      ORDER BY first_seen
+    `);
+    return rows.map((row) => ({ status: row.status, seconds: Math.max(0, Math.round(row.seconds)) }));
   }
 
   async history(actorId: string, id: string, query: PageQueryDto) {
