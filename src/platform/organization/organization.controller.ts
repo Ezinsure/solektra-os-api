@@ -1,7 +1,7 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req } from "@nestjs/common";
 import { Request } from "express";
 import { RequirePermission } from "../access/auth.decorators";
-import { CreateDepartmentDto, CreateTeamDto, UpdateDepartmentDto } from "./organization.dto";
+import { CreateDepartmentDto, CreateTeamDto, UpdateDepartmentDto, UpdateTeamDto } from "./organization.dto";
 import { OrganizationService } from "./organization.service";
 
 @Controller()
@@ -46,6 +46,24 @@ export class OrganizationController {
   @Post("teams")
   createTeam(@Req() request: Request, @Body() body: CreateTeamDto) {
     return this.organization.createTeam(request.currentUser!.id, body);
+  }
+
+  @RequirePermission("departments.manage")
+  @Delete("departments/:id")
+  deleteDepartment(@Req() request: Request, @Param("id", ParseUUIDPipe) id: string) {
+    return this.organization.deleteDepartment(request.currentUser!.id, id);
+  }
+
+  @RequirePermission("teams.manage")
+  @Patch("teams/:id")
+  updateTeam(@Req() request: Request, @Param("id", ParseUUIDPipe) id: string, @Body() body: UpdateTeamDto) {
+    return this.organization.updateTeam(request.currentUser!.id, id, body);
+  }
+
+  @RequirePermission("teams.manage")
+  @Delete("teams/:id")
+  deleteTeam(@Req() request: Request, @Param("id", ParseUUIDPipe) id: string) {
+    return this.organization.deleteTeam(request.currentUser!.id, id);
   }
 
   @RequirePermission("roles.view")

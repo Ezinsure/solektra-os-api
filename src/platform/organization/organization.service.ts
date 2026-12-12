@@ -1,8 +1,9 @@
-import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../database/prisma.service";
 import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
+import { syncLeadRole } from "./team-leads";
 
 @Injectable()
 export class OrganizationService {
@@ -86,24 +87,55 @@ export class OrganizationService {
         ...(scope === "all" ? {} : { departmentId: { in: scope } }),
       },
       orderBy: { name: "asc" },
-      include: { department: { select: { id: true, name: true, code: true } }, _count: { select: { memberships: true } } },
+      include: {
+        department: { select: { id: true, name: true, code: true } },
+        leader: { select: { id: true, firstName: true, lastName: true } },
+        _count: { select: { memberships: true } },
+      },
     });
     return { message: "Teams retrieved.", data: teams };
   }
 
-  async createTeam(actorId: string, input: { departmentId: string; name: string; description?: string }) {
+  async deleteDepartment(actorId: string, id: string) {
+    await this.access.assert(actorId, "departments.manage");
+    const department = await this.prisma.department.findUnique({
+      where: { id },
+      include: { _count: { select: { teams: true, memberships: true, projects: true, meetings: true, files: true } } },
+    });
+    if (!department) {
+      throw new NotFoundException("Department not found.");
+    }
+    const used = Object.entries(department._count).filter(([, count]) => count > 0).map(([name, count]) => `${count} ${name === "memberships" ? "people" : name}`);
+    if (used.length > 0) {
+      throw new ConflictException(`This department still has ${used.join(", ")}. Move or remove them first.`);
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await tx.userRole.deleteMany({ where: { departmentId: id } });
+      await tx.department.delete({ where: { id } });
+    });
+    await this.audit.record({ actorId, action: "departments.delete", resourceType: "department", resourceId: id, metadata: { code: department.code } });
+    return { message: "Department deleted.", data: { id } };
+  }
+
+  async createTeam(actorId: string, input: { departmentId: string; name: string; description?: string; leaderId?: string | null }) {
     await this.access.assert(actorId, "teams.manage", { departmentId: input.departmentId });
     const department = await this.prisma.department.findUnique({ where: { id: input.departmentId } });
     if (!department) {
       throw new NotFoundException("Department not found.");
     }
+    if (input.leaderId) await this.assertCanLead(input.leaderId, input.departmentId);
     try {
-      const team = await this.prisma.team.create({
-        data: {
-          departmentId: input.departmentId,
-          name: input.name.trim(),
-          description: input.description?.trim() || null,
-        },
+      const team = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.team.create({
+          data: {
+            departmentId: input.departmentId,
+            name: input.name.trim(),
+            description: input.description?.trim() || null,
+            leaderId: input.leaderId ?? null,
+          },
+        });
+        if (input.leaderId) await this.seatLeader(tx, input.leaderId, created.id, input.departmentId);
+        return created;
       });
       await this.audit.record({
         actorId,
@@ -119,6 +151,78 @@ export class OrganizationService {
       }
       throw error;
     }
+  }
+
+  async updateTeam(actorId: string, id: string, input: { name: string; description?: string; leaderId?: string | null }) {
+    const team = await this.prisma.team.findUnique({ where: { id } });
+    if (!team) {
+      throw new NotFoundException("Team not found.");
+    }
+    await this.access.assert(actorId, "teams.manage", { departmentId: team.departmentId });
+    const changesLeader = input.leaderId !== undefined && input.leaderId !== team.leaderId;
+    if (changesLeader && input.leaderId) await this.assertCanLead(input.leaderId, team.departmentId);
+    try {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        const result = await tx.team.update({
+          where: { id },
+          data: {
+            name: input.name.trim(),
+            description: input.description?.trim() || null,
+            ...(changesLeader ? { leaderId: input.leaderId ?? null } : {}),
+          },
+        });
+        if (changesLeader) {
+          if (input.leaderId) await this.seatLeader(tx, input.leaderId, id, team.departmentId);
+          if (team.leaderId) await syncLeadRole(tx, team.leaderId, team.departmentId);
+        }
+        return result;
+      });
+      await this.audit.record({ actorId, action: "teams.update", resourceType: "team", resourceId: id, departmentId: team.departmentId, metadata: { leaderChanged: changesLeader } });
+      return { message: "Team updated.", data: updated };
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        throw new ConflictException("A team with this name already exists in the department.");
+      }
+      throw error;
+    }
+  }
+
+  async deleteTeam(actorId: string, id: string) {
+    const team = await this.prisma.team.findUnique({ where: { id }, include: { _count: { select: { meetings: true } } } });
+    if (!team) {
+      throw new NotFoundException("Team not found.");
+    }
+    await this.access.assert(actorId, "teams.manage", { departmentId: team.departmentId });
+    if (team._count.meetings > 0) {
+      throw new ConflictException(`This team is linked to ${team._count.meetings} meeting(s). It cannot be deleted.`);
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await tx.userRole.deleteMany({ where: { teamId: id } });
+      await tx.teamMembership.deleteMany({ where: { teamId: id } });
+      await tx.team.delete({ where: { id } });
+      if (team.leaderId) await syncLeadRole(tx, team.leaderId, team.departmentId);
+    });
+    await this.audit.record({ actorId, action: "teams.delete", resourceType: "team", resourceId: id, departmentId: team.departmentId, metadata: { name: team.name } });
+    return { message: "Team deleted.", data: { id } };
+  }
+
+  private async assertCanLead(userId: string, departmentId: string) {
+    const member = await this.prisma.user.findFirst({
+      where: { id: userId, status: "ACTIVE", departmentMemberships: { some: { departmentId } } },
+      select: { id: true },
+    });
+    if (!member) {
+      throw new UnprocessableEntityException({ message: "Validation failed.", errors: { leaderId: ["The leader must be an active member of the team's department."] } });
+    }
+  }
+
+  private async seatLeader(tx: Prisma.TransactionClient, userId: string, teamId: string, departmentId: string) {
+    await tx.teamMembership.upsert({
+      where: { userId_teamId: { userId, teamId } },
+      update: {},
+      create: { userId, teamId },
+    });
+    await syncLeadRole(tx, userId, departmentId);
   }
 
   async listRoles(actorId: string) {

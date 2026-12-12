@@ -56,14 +56,17 @@ model Team {
   departmentId String           @map("department_id") @db.Uuid
   name         String
   description  String?
+  leaderId     String?          @map("leader_id") @db.Uuid
   createdAt    DateTime         @default(now()) @map("created_at")
   updatedAt    DateTime         @updatedAt @map("updated_at")
   department   Department       @relation(fields: [departmentId], references: [id])
+  leader       User?            @relation("TeamLeader", fields: [leaderId], references: [id], onDelete: SetNull)
   memberships  TeamMembership[]
   roleAssignments UserRole[]
   meetings     Meeting[]
 
   @@unique([departmentId, name])
+  @@index([leaderId])
   @@map("teams")
 }
 
@@ -80,6 +83,7 @@ model User {
   deactivatedAt      DateTime?              @map("deactivated_at")
   departmentMemberships DepartmentMembership[]
   teamMemberships    TeamMembership[]
+  ledTeams           Team[]                 @relation("TeamLeader")
   roleAssignments    UserRole[]
   passwordResets     PasswordReset[]
   auditEvents        AuditLog[]             @relation("AuditActor")

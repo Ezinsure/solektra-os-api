@@ -3,6 +3,7 @@ import { AccountStatus, Prisma } from "@prisma/client";
 import { PrismaService } from "../../database/prisma.service";
 import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
+import { syncLeadRole } from "../organization/team-leads";
 import { hashPassword, passwordErrors } from "../security/password";
 
 export interface RoleAssignmentInput {
@@ -119,11 +120,13 @@ export class UsersService {
   async update(actorId: string, userId: string, input: SaveUserInput) {
     const scope = await this.access.departmentScope(actorId, "users.update");
     this.assertDepartmentsInScope(scope, input.departmentIds);
-    const existing = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!existing) {
-      throw new NotFoundException("User not found.");
-    }
+    const existing = await this.loadManageable(actorId, "users.update", userId);
     await this.validateInput(actorId, input, false);
+    const holdsPlatformAdmin = existing.roleAssignments.some((assignment) => assignment.role.key === "platform_admin");
+    if (holdsPlatformAdmin && !input.roles.some((role) => role.roleKey === "platform_admin")) {
+      await this.assertNotLastPlatformAdmin(userId);
+    }
+    const ledBefore = await this.prisma.team.findMany({ where: { leaderId: userId }, select: { id: true, departmentId: true } });
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id: userId },
@@ -149,10 +152,16 @@ export class UsersService {
         });
       }
       await this.writeRoles(tx, userId, input.roles);
+      // Leaving a team or its department ends the person's leadership of it.
+      for (const team of ledBefore) {
+        if (!input.departmentIds.includes(team.departmentId) || !input.teamIds.includes(team.id)) {
+          await tx.team.update({ where: { id: team.id }, data: { leaderId: null } });
+        }
+      }
+      for (const departmentId of input.departmentIds) {
+        await syncLeadRole(tx, userId, departmentId);
+      }
     });
-    if (input.password) {
-      await this.prisma.session.deleteMany({ where: { userId } });
-    }
     await this.prisma.session.deleteMany({ where: { userId } });
     await this.audit.record({
       actorId,
@@ -165,23 +174,11 @@ export class UsersService {
   }
 
   async deactivate(actorId: string, userId: string) {
-    const scope = await this.access.departmentScope(actorId, "users.deactivate");
     if (actorId === userId) {
       throw new UnprocessableEntityException("You cannot deactivate your own account.");
     }
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      include: { departmentMemberships: true },
-    });
-    if (!user) {
-      throw new NotFoundException("User not found.");
-    }
-    if (
-      scope !== "all" &&
-      !user.departmentMemberships.some((membership) => scope.includes(membership.departmentId))
-    ) {
-      throw new NotFoundException("User not found.");
-    }
+    await this.loadManageable(actorId, "users.deactivate", userId);
+    await this.assertNotLastPlatformAdmin(userId);
     await this.prisma.user.update({
       where: { id: userId },
       data: { status: AccountStatus.DEACTIVATED, deactivatedAt: new Date() },
@@ -194,6 +191,82 @@ export class UsersService {
       resourceId: userId,
     });
     return { message: "User deactivated.", data: { id: userId, status: AccountStatus.DEACTIVATED } };
+  }
+
+  async reactivate(actorId: string, userId: string) {
+    const target = await this.loadManageable(actorId, "users.deactivate", userId);
+    if (target.status === AccountStatus.ACTIVE) {
+      return { message: "User is already active.", data: { id: userId, status: AccountStatus.ACTIVE } };
+    }
+    await this.prisma.user.update({ where: { id: userId }, data: { status: AccountStatus.ACTIVE, deactivatedAt: null } });
+    await this.audit.record({ actorId, action: "users.reactivate", resourceType: "user", resourceId: userId });
+    return { message: "User reactivated.", data: { id: userId, status: AccountStatus.ACTIVE } };
+  }
+
+  /**
+   * Permanent removal is for accounts created by mistake. A person who has done anything in the
+   * platform is part of its history, so the account must be deactivated instead.
+   */
+  async remove(actorId: string, userId: string) {
+    if (actorId === userId) {
+      throw new UnprocessableEntityException("You cannot delete your own account.");
+    }
+    const target = await this.loadManageable(actorId, "users.delete", userId);
+    await this.assertNotLastPlatformAdmin(target.id);
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.team.updateMany({ where: { leaderId: userId }, data: { leaderId: null } });
+        await tx.session.deleteMany({ where: { userId } });
+        await tx.passwordReset.deleteMany({ where: { userId } });
+        await tx.notification.deleteMany({ where: { userId } });
+        await tx.notificationPreference.deleteMany({ where: { userId } });
+        await tx.projectMember.deleteMany({ where: { userId } });
+        await tx.meetingParticipant.deleteMany({ where: { userId } });
+        await tx.userRole.deleteMany({ where: { userId } });
+        await tx.teamMembership.deleteMany({ where: { userId } });
+        await tx.departmentMembership.deleteMany({ where: { userId } });
+        await tx.user.delete({ where: { id: userId } });
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") {
+        throw new ConflictException("This person has work, comments, meetings, or other history. Deactivate the account instead.");
+      }
+      throw error;
+    }
+    await this.audit.record({
+      actorId,
+      action: "users.delete",
+      resourceType: "user",
+      resourceId: userId,
+      metadata: { email: target.email },
+    });
+    return { message: "User deleted.", data: { id: userId } };
+  }
+
+  private async loadManageable(actorId: string, permission: string, userId: string) {
+    const scope = await this.access.departmentScope(actorId, permission);
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { departmentMemberships: true, roleAssignments: { include: { role: true } } },
+    });
+    if (!user || (scope !== "all" && !user.departmentMemberships.some((membership) => scope.includes(membership.departmentId)))) {
+      throw new NotFoundException("User not found.");
+    }
+    if (scope !== "all" && user.roleAssignments.some((assignment) => assignment.role.key === "platform_admin")) {
+      throw new ForbiddenException("Only a platform administrator can change a platform administrator.");
+    }
+    return user;
+  }
+
+  private async assertNotLastPlatformAdmin(userId: string) {
+    const holds = await this.prisma.userRole.count({ where: { userId, role: { key: "platform_admin" } } });
+    if (holds === 0) return;
+    const others = await this.prisma.user.count({
+      where: { id: { not: userId }, status: AccountStatus.ACTIVE, roleAssignments: { some: { role: { key: "platform_admin" } } } },
+    });
+    if (others === 0) {
+      throw new UnprocessableEntityException("This is the only active platform administrator. Make someone else an administrator first.");
+    }
   }
 
   private assertDepartmentsInScope(scope: string[] | "all", departmentIds: string[]) {
@@ -227,7 +300,7 @@ export class UsersService {
       if (role.roleKey === "platform_admin" && !actorIsPlatform) {
         errors.roles = ["Only a platform administrator can assign the platform admin role."];
       }
-      if (role.roleKey !== "platform_admin" && role.roleKey !== "management" && !role.departmentId) {
+      if (role.roleKey !== "platform_admin" && !role.departmentId) {
         errors.roles = ["Department roles must include a department."];
       }
       if (role.departmentId && !input.departmentIds.includes(role.departmentId)) {

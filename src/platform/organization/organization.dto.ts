@@ -35,4 +35,23 @@ export class CreateTeamDto {
   @IsOptional()
   @IsString()
   description?: string;
+
+  @IsOptional()
+  @IsUUID()
+  leaderId?: string | null;
+}
+
+export class UpdateTeamDto {
+  @IsString()
+  @MinLength(2)
+  name!: string;
+
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  /** A person, or null to leave the team without a leader. Leave out to keep the current leader. */
+  @IsOptional()
+  @IsUUID()
+  leaderId?: string | null;
 }

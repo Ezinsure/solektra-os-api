@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req } from "@nestjs/common";
 import { Request } from "express";
 import { RequirePermission } from "../access/auth.decorators";
 import { SaveUserDto, UserQueryDto } from "./users.dto";
@@ -35,5 +35,17 @@ export class UsersController {
   @Post(":id/deactivate")
   deactivate(@Req() request: Request, @Param("id", ParseUUIDPipe) id: string) {
     return this.users.deactivate(request.currentUser!.id, id);
+  }
+
+  @RequirePermission("users.deactivate")
+  @Post(":id/reactivate")
+  reactivate(@Req() request: Request, @Param("id", ParseUUIDPipe) id: string) {
+    return this.users.reactivate(request.currentUser!.id, id);
+  }
+
+  @RequirePermission("users.delete")
+  @Delete(":id")
+  remove(@Req() request: Request, @Param("id", ParseUUIDPipe) id: string) {
+    return this.users.remove(request.currentUser!.id, id);
   }
 }

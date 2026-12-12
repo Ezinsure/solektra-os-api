@@ -54,6 +54,9 @@ export class FoundationSeed implements OnModuleInit {
       });
     }
 
+    // Roles that are no longer defined go away once nobody holds them.
+    await this.prisma.role.deleteMany({ where: { key: { notIn: Object.keys(ROLE_DEFINITIONS) }, assignments: { none: {} } } });
+
     await this.prisma.department.upsert({
       where: { organizationId_code: { organizationId: organization.id, code: "ENG" } },
       update: { name: "Engineering" },
