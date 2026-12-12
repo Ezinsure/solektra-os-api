@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["relationJoins"]
 }
 
 datasource db {
@@ -102,6 +103,9 @@ model User {
   conversions        RequirementConversion[]
   notificationPreference NotificationPreference?
   uploadedFiles      StoredFile[]
+  workHistory        WorkItemHistory[]      @relation("HistoryActor")
+  workHistoryFrom    WorkItemHistory[]      @relation("HistoryFromUser")
+  workHistoryTo      WorkItemHistory[]      @relation("HistoryToUser")
 
   @@map("users")
 }
@@ -327,6 +331,7 @@ model Project {
   requirements   Requirement[]
 
   @@unique([departmentId, key])
+  @@index([departmentId, status])
   @@map("projects")
 }
 
@@ -365,6 +370,8 @@ model WorkItem {
   environment        String?
   resolution         BugResolution  @default(NONE)
   rank               Int            @default(0)
+  version            Int            @default(1)
+  blockedReason      String?        @map("blocked_reason")
   completedAt        DateTime?      @map("completed_at")
   createdAt          DateTime       @default(now()) @map("created_at")
   updatedAt          DateTime       @updatedAt @map("updated_at")
@@ -376,10 +383,15 @@ model WorkItem {
   blockedBy          WorkDependency[] @relation("BlockedItem")
   blocking           WorkDependency[] @relation("BlockingItem")
   requirementLinks   RequirementWork[]
+  history            WorkItemHistory[]
 
   @@unique([projectId, number])
   @@index([status])
   @@index([assigneeId])
+  @@index([projectId, status])
+  @@index([projectId, assigneeId])
+  @@index([projectId, rank])
+  @@index([assigneeId, status])
   @@map("work_items")
 }
 
@@ -404,7 +416,7 @@ model Comment {
   workItem   WorkItem @relation(fields: [workItemId], references: [id])
   author     User     @relation(fields: [authorId], references: [id])
 
-  @@index([workItemId])
+  @@index([workItemId, createdAt])
   @@map("comments")
 }
 
@@ -420,6 +432,40 @@ model Activity {
 
   @@index([workItemId, createdAt])
   @@map("activities")
+}
+
+enum WorkHistoryType {
+  CREATED
+  STATUS
+  ASSIGNEE
+  PRIORITY
+  DUE_DATE
+  COMPLEXITY
+  TITLE
+}
+
+/// Append-only record of every tracked change to a work item. A database trigger rejects updates and deletes.
+model WorkItemHistory {
+  id         String          @id @default(uuid()) @db.Uuid
+  workItemId String          @map("work_item_id") @db.Uuid
+  projectId  String          @map("project_id") @db.Uuid
+  actorId    String          @map("actor_id") @db.Uuid
+  type       WorkHistoryType
+  fromValue  String?         @map("from_value")
+  toValue    String?         @map("to_value")
+  fromUserId String?         @map("from_user_id") @db.Uuid
+  toUserId   String?         @map("to_user_id") @db.Uuid
+  reason     String?
+  createdAt  DateTime        @default(now()) @map("created_at")
+  workItem   WorkItem        @relation(fields: [workItemId], references: [id])
+  actor      User            @relation("HistoryActor", fields: [actorId], references: [id])
+  fromUser   User?           @relation("HistoryFromUser", fields: [fromUserId], references: [id], onDelete: Restrict)
+  toUser     User?           @relation("HistoryToUser", fields: [toUserId], references: [id], onDelete: Restrict)
+
+  @@index([workItemId, createdAt])
+  @@index([projectId, createdAt])
+  @@index([actorId, createdAt])
+  @@map("work_item_history")
 }
 
 enum MeetingStatus {

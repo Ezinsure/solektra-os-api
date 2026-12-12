@@ -61,7 +61,7 @@ describe("Engineering work (e2e)", () => {
     const moved = await admin
       .patch(`/api/v1/engineering/work/${work.body.data.id}`)
       .set("x-csrf-token", token)
-      .send({ status: "TODO" })
+      .send({ version: 1, status: "TODO" })
       .expect(200);
     expect(moved.body.data.id).toBe(work.body.data.id);
     expect(moved.body.data.status).toBe("TODO");

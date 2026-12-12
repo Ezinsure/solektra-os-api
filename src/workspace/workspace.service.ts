@@ -4,6 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { Injectable, NotFoundException, StreamableFile, UnprocessableEntityException } from "@nestjs/common";
 import { PrismaService } from "../database/prisma.service";
+import { describeActivity } from "../engineering/activity";
 import { visibleDepartmentIds } from "../platform/access/catalog";
 import { AccessService } from "../platform/access/access.service";
 import { AuditService } from "../platform/audit/audit.service";
@@ -108,17 +109,21 @@ export class WorkspaceService {
 
   async activity(actorId: string) {
     const scope = await this.access.departmentScope(actorId, "tasks.view");
-    const entries = await this.prisma.activity.findMany({
+    const entries = await this.prisma.workItemHistory.findMany({
       where: scope === "all" ? {} : { workItem: { project: { departmentId: { in: scope } } } },
       orderBy: { createdAt: "desc" },
       take: 30,
-      include: { actor: { select: { firstName: true, lastName: true } } },
+      include: {
+        actor: { select: { firstName: true, lastName: true } },
+        toUser: { select: { firstName: true, lastName: true } },
+        workItem: { select: { number: true, project: { select: { key: true } } } },
+      },
     });
     return {
       message: "Activity retrieved.",
       data: entries.map((entry) => ({
         id: entry.id,
-        message: entry.message,
+        message: describeActivity(entry),
         createdAt: entry.createdAt,
         actor: `${entry.actor.firstName} ${entry.actor.lastName}`,
         workItemId: entry.workItemId,

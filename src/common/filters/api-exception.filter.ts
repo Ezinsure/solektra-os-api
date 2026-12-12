@@ -13,6 +13,8 @@ interface ErrorBody {
   success: false;
   message: string;
   errors?: Record<string, string[]>;
+  code?: string;
+  data?: unknown;
 }
 
 @Catch()
@@ -53,7 +55,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
         return { success: false, message: raw };
       }
       if (typeof raw === "object" && raw !== null) {
-        const record = raw as { message?: unknown; errors?: Record<string, string[]> };
+        const record = raw as { message?: unknown; errors?: Record<string, string[]>; code?: string; data?: unknown };
         if (record.errors) {
           return {
             success: false,
@@ -71,6 +73,8 @@ export class ApiExceptionFilter implements ExceptionFilter {
         return {
           success: false,
           message: typeof record.message === "string" ? record.message : "Request failed.",
+          ...(typeof record.code === "string" ? { code: record.code } : {}),
+          ...(record.data !== undefined ? { data: record.data } : {}),
         };
       }
     }

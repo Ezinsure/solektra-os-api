@@ -87,6 +87,11 @@ export interface HealthItem {
   complexity: number;
 }
 
+/** Share of estimated effort (complexity) that is finished, or null when nothing is estimated. */
+export function progressPercent(completedComplexity: number, totalComplexity: number): number | null {
+  return totalComplexity === 0 ? null : Math.round((completedComplexity / totalComplexity) * 100);
+}
+
 export function assessProject(input: {
   status: ProjectStatus;
   healthOverride: ProjectHealth | null;
@@ -124,7 +129,7 @@ export function assessProject(input: {
     override: input.healthOverride,
     note: input.healthNote,
     factors,
-    progress: totalComplexity === 0 ? null : Math.round((completedComplexity / totalComplexity) * 100),
+    progress: progressPercent(completedComplexity, totalComplexity),
     openCount: open.length,
     overdueCount: overdue.length,
     blockedCount: blocked.length,

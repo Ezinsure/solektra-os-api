@@ -3,6 +3,7 @@ import { ProjectHealth, WorkStatus } from "@prisma/client";
 import { PrismaService } from "../database/prisma.service";
 import { AccessService } from "../platform/access/access.service";
 import { AuditService } from "../platform/audit/audit.service";
+import { describeActivity } from "../engineering/activity";
 import { assessProject, METRIC_DEFINITIONS } from "./metrics";
 import { kigaliDateKey, kigaliStartOfDay, parseKigaliDate } from "./time";
 
@@ -42,11 +43,11 @@ export class ReportingService {
         orderBy: { updatedAt: "desc" },
         select: { id: true, title: true, status: true },
       }),
-      this.prisma.activity.findMany({
+      this.prisma.workItemHistory.findMany({
         where: { OR: [{ actorId }, { workItem: { assigneeId: actorId } }] },
         orderBy: { createdAt: "desc" },
         take: 8,
-        include: { actor: person },
+        include: { actor: person, toUser: person, workItem: { select: { number: true, project: { select: { key: true } } } } },
       }),
     ]);
     const present = assigned.map((item) => ({
@@ -68,7 +69,7 @@ export class ReportingService {
         pendingReviews: reviews,
         recentActivity: activity.map((entry) => ({
           id: entry.id,
-          message: entry.message,
+          message: describeActivity(entry),
           createdAt: entry.createdAt,
           actor: `${entry.actor.firstName} ${entry.actor.lastName}`,
         })),

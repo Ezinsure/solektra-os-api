@@ -5,6 +5,7 @@ import request from "supertest";
 import { App } from "supertest/types";
 import { AppModule } from "../src/app.module";
 import { configureApp } from "../src/bootstrap";
+import { eventually } from "./support/eventually";
 
 describe("Meetings and requirements (e2e)", () => {
   let app: INestApplication;
@@ -128,17 +129,21 @@ describe("Meetings and requirements (e2e)", () => {
     await admin
       .patch(`/api/v1/engineering/work/${converted.body.data.id}`)
       .set("x-csrf-token", token)
-      .send({ status: "DONE" })
+      .send({ version: 1, status: "DONE" })
       .expect(200);
-    const stillOpen = await admin.get("/api/v1/collaboration/requirements").set("x-csrf-token", token);
-    expect(stillOpen.body.data.find((item: { id: string }) => item.id === requirement.id).status).toBe("IN_PROGRESS");
+    await eventually(async () => {
+      const stillOpen = await admin.get("/api/v1/collaboration/requirements").set("x-csrf-token", token);
+      expect(stillOpen.body.data.find((item: { id: string }) => item.id === requirement.id).status).toBe("IN_PROGRESS");
+    });
     await admin
       .patch(`/api/v1/engineering/work/${extra.body.data.id}`)
       .set("x-csrf-token", token)
-      .send({ status: "DONE" })
+      .send({ version: 1, status: "DONE" })
       .expect(200);
-    const finished = await admin.get("/api/v1/collaboration/requirements").set("x-csrf-token", token);
-    expect(finished.body.data.find((item: { id: string }) => item.id === requirement.id).status).toBe("COMPLETED");
+    await eventually(async () => {
+      const finished = await admin.get("/api/v1/collaboration/requirements").set("x-csrf-token", token);
+      expect(finished.body.data.find((item: { id: string }) => item.id === requirement.id).status).toBe("COMPLETED");
+    });
 
     const decision = await admin
       .post("/api/v1/collaboration/contributions")
