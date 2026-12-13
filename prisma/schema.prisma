@@ -208,15 +208,43 @@ model PasswordReset {
   @@map("password_resets")
 }
 
+/// A record of every email the platform tried to send. Messages that carry a secret store no body.
 model MailOutbox {
-  id        String   @id @default(uuid()) @db.Uuid
-  toEmail   String   @map("to_email")
-  subject   String
-  body      String
-  createdAt DateTime @default(now()) @map("created_at")
+  id         String    @id @default(uuid()) @db.Uuid
+  toEmail    String    @map("to_email")
+  subject    String
+  body       String
+  /// queued, sent, failed, or discarded (rows from before email delivery existed).
+  status     String    @default("queued")
+  template   String    @default("")
+  sentAt     DateTime? @map("sent_at")
+  lastError  String?   @map("last_error")
+  providerId String?   @map("provider_id")
+  createdAt  DateTime  @default(now()) @map("created_at")
 
   @@index([toEmail, createdAt])
+  @@index([status, createdAt])
   @@map("mail_outbox")
+}
+
+/// Background work. A job is claimed by one server at a time, retried with backoff, and kept when it fails.
+model Job {
+  id          String    @id @default(uuid()) @db.Uuid
+  type        String
+  payload     Json      @default("{}")
+  /// pending, running, done, or failed.
+  status      String    @default("pending")
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(5) @map("max_attempts")
+  runAt       DateTime  @default(now()) @map("run_at")
+  lockedAt    DateTime? @map("locked_at")
+  lastError   String?   @map("last_error")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  finishedAt  DateTime? @map("finished_at")
+
+  @@index([status, runAt])
+  @@index([finishedAt])
+  @@map("jobs")
 }
 
 model AuditLog {
@@ -700,6 +728,8 @@ model Notification {
   body         String
   resourceType String    @map("resource_type")
   resourceId   String?   @map("resource_id")
+  /// Where the notification opens, as a path inside the web application.
+  link         String?
   readAt       DateTime? @map("read_at")
   createdAt    DateTime  @default(now()) @map("created_at")
   user         User      @relation(fields: [userId], references: [id])

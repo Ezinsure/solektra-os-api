@@ -5,6 +5,7 @@ import request from "supertest";
 import { App } from "supertest/types";
 import { AppModule } from "../src/app.module";
 import { configureApp } from "../src/bootstrap";
+import { JobsService } from "../src/jobs/jobs.service";
 import { PrismaService } from "../src/database/prisma.service";
 import { eventually } from "./support/eventually";
 
@@ -266,6 +267,7 @@ describe("Meetings (e2e)", () => {
 
     const meeting = await createMeeting("Invite people", { participantIds: [memberId] });
     await eventually(async () => {
+      await app.get(JobsService).drain();
       const notifications = await get(member, "/notifications").expect(200);
       expect(
         notifications.body.data.some((entry: { resourceId: string; title: string }) => entry.resourceId === meeting.id && entry.title === "You were added to a meeting"),

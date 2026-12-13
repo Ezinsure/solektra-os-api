@@ -345,11 +345,11 @@ export class MeetingsService {
   private notifyAdded(userIds: string[], meetingId: string, title: string) {
     if (userIds.length === 0) return;
     setImmediate(() => {
-      for (const userId of userIds) {
-        this.notifications.notify(userId, "You were added to a meeting", title, "meeting", meetingId).catch((error: unknown) => {
-          this.logger.error(`Could not notify a meeting participant: ${error instanceof Error ? error.message : String(error)}`);
+      this.notifications
+        .notifyMany(userIds, { title: "You were added to a meeting", body: title, resourceType: "meeting", resourceId: meetingId, link: `/meetings/${meetingId}` })
+        .catch((error: unknown) => {
+          this.logger.error(`Could not notify meeting participants: ${error instanceof Error ? error.message : String(error)}`);
         });
-      }
     });
   }
 }

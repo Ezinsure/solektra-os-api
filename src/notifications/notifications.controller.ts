@@ -23,6 +23,12 @@ export class NotificationsController {
   }
 
   @RequirePermission("notifications.view")
+  @Get("unread-count")
+  unreadCount(@Req() request: Request) {
+    return this.notifications.unreadCount(request.currentUser!.id);
+  }
+
+  @RequirePermission("notifications.view")
   @Get("preferences")
   preferences(@Req() request: Request) {
     return this.notifications.preferences(request.currentUser!.id);
@@ -32,6 +38,12 @@ export class NotificationsController {
   @Patch("preferences")
   updatePreferences(@Req() request: Request, @Body() body: NotificationPreferencesDto) {
     return this.notifications.updatePreferences(request.currentUser!.id, body);
+  }
+
+  @RequirePermission("notifications.view")
+  @Post("read-all")
+  markAllRead(@Req() request: Request) {
+    return this.notifications.markAllRead(request.currentUser!.id);
   }
 
   @RequirePermission("notifications.view")

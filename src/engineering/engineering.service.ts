@@ -587,7 +587,13 @@ export class EngineeringService {
     });
     if (assignee && assignee.id !== actorId) {
       this.afterCommit("notify the new assignee", () =>
-        this.notifications.notify(assignee.id, "Work was assigned to you", input.title, "work", row.id),
+        this.notifications.notify(assignee.id, {
+          title: "Work was assigned to you",
+          body: `${project.key}-${row.number}: ${input.title}`,
+          resourceType: "work",
+          resourceId: row.id,
+          link: workLink(project.id, row.id),
+        }),
       );
     }
     return { message: "Work item created.", data: created };
@@ -659,9 +665,29 @@ export class EngineeringService {
           metadata: { from: item.assigneeId, to: newAssignee },
         });
         if (newAssignee && newAssignee !== actorId) {
-          await this.notifications.notify(newAssignee, "Work was assigned to you", item.title, "work", id);
+          await this.notifications.notify(newAssignee, {
+            title: "Work was assigned to you",
+            body: `${item.project.key}-${item.number}: ${changes.title ?? item.title}`,
+            resourceType: "work",
+            resourceId: id,
+            link: workLink(item.projectId, id),
+          });
         }
       });
+    }
+    if (changes.status === "BLOCKED") {
+      this.afterCommit("tell people the work is blocked", () =>
+        this.notifications.notifyMany(
+          [item.assigneeId, item.reporterId].filter((userId): userId is string => !!userId && userId !== actorId),
+          {
+            title: "Your work was marked as blocked",
+            body: `${item.project.key}-${item.number}: ${changes.title ?? item.title}${updated.blockedReason ? `. Reason: ${updated.blockedReason}` : ""}`,
+            resourceType: "work",
+            resourceId: id,
+            link: workLink(item.projectId, id),
+          },
+        ),
+      );
     }
     return { message: "Work item updated.", data: result };
   }
@@ -690,7 +716,7 @@ export class EngineeringService {
   async comment(actorId: string, id: string, body: string) {
     const item = await this.prisma.workItem.findUnique({
       where: { id },
-      select: { project: { select: { departmentId: true } } },
+      select: { projectId: true, number: true, title: true, assigneeId: true, reporterId: true, project: { select: { key: true, departmentId: true } } },
     });
     const grants = await this.access.grantsFor(actorId);
     if (!item || !grantAllows(grants, "tasks.view", { departmentId: item.project.departmentId })) {
@@ -704,6 +730,18 @@ export class EngineeringService {
       include: { author: person },
     });
     await this.audit.record({ actorId, action: "work.comment", resourceType: "work_item", resourceId: id, departmentId: item.project.departmentId, metadata: { commentId: comment.id } });
+    this.afterCommit("tell people about the comment", () =>
+      this.notifications.notifyMany(
+        [item.assigneeId, item.reporterId].filter((userId): userId is string => !!userId && userId !== actorId),
+        {
+          title: "New comment on your work",
+          body: `${comment.author.firstName} ${comment.author.lastName} commented on ${item.project.key}-${item.number}: ${item.title}`,
+          resourceType: "work",
+          resourceId: id,
+          link: workLink(item.projectId, id),
+        },
+      ),
+    );
     return { message: "Comment added.", data: comment };
   }
 
@@ -830,6 +868,10 @@ export class EngineeringService {
       });
     });
   }
+}
+
+function workLink(projectId: string, workId: string) {
+  return `/engineering/${projectId}/work/${workId}`;
 }
 
 function workScope(scope: string[] | "all"): Prisma.WorkItemWhereInput {

@@ -2,6 +2,7 @@ import { ConflictException, ForbiddenException, Injectable, NotFoundException, U
 import { Prisma, PointKind } from "@prisma/client";
 import { PrismaService } from "../database/prisma.service";
 import { EngineeringService } from "../engineering/engineering.service";
+import { NotificationsService } from "../notifications/notifications.service";
 import { AccessService } from "../platform/access/access.service";
 import { AccessGrant, grantAllows } from "../platform/access/catalog";
 import { AuditService } from "../platform/audit/audit.service";
@@ -25,6 +26,7 @@ export class SummaryService {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly engineering: EngineeringService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -235,6 +237,16 @@ export class SummaryService {
       { meetingId: meeting.id, sectionId: section.id, pointId, label: `From the meeting "${meeting.title}", section "${section.title}"`, meetingTitle: meeting.title },
     );
     await this.prisma.$transaction((tx) => this.bump(tx, meeting.id));
+    // The author hears that their point became a task. An assignee already hears about the assignment.
+    if (point.authorId !== actorId && point.authorId !== input.assigneeId) {
+      void this.notifications.notify(point.authorId, {
+        title: "A task was created from your point",
+        body: `${title} (from the meeting "${meeting.title}")`,
+        resourceType: "work",
+        resourceId: created.data.id,
+        link: `/engineering/${input.projectId}/work/${created.data.id}`,
+      });
+    }
     await this.audit.record({ actorId, action: "summary.point.ticket", resourceType: "meeting", resourceId: meeting.id, departmentId: meeting.departmentId, metadata: { pointId, workItemId: created.data.id } });
     return created;
   }

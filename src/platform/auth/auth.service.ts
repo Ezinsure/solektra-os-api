@@ -1,8 +1,9 @@
-import { Injectable, UnauthorizedException, UnprocessableEntityException } from "@nestjs/common";
+import { Injectable, Logger, UnauthorizedException, UnprocessableEntityException } from "@nestjs/common";
 import { AccountStatus } from "@prisma/client";
 import { Request } from "express";
 import { AppConfig } from "../../config/app-config.service";
 import { PrismaService } from "../../database/prisma.service";
+import { MailService } from "../../mail/mail.service";
 import { AuditService } from "../audit/audit.service";
 import { hashPassword, hashToken, newToken, passwordErrors, verifyPassword } from "../security/password";
 import { RateLimitService, RateRule, tooMany } from "../security/rate-limit.service";
@@ -15,6 +16,8 @@ const LOGIN_ACCOUNT: RateRule = { limit: 5, windowMs: 15 * 60_000 };
 const LOGIN_ADDRESS: RateRule = { limit: 40, windowMs: 15 * 60_000 };
 /** Reset emails requested for one account. Extra requests are ignored without telling the caller. */
 const RESET_ACCOUNT: RateRule = { limit: 3, windowMs: 60 * 60_000 };
+/** How long a reset link works. */
+const RESET_MINUTES = 30;
 
 /**
  * Verified when the account does not exist, so a sign-in takes about as long either way and the
@@ -29,15 +32,19 @@ function decoy(): Promise<string> {
 @Injectable()
 export class AuthService {
   private readonly policy: SessionPolicy;
+  private readonly logger = new Logger(AuthService.name);
+  private readonly appUrl: string;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly limits: RateLimitService,
     private readonly sessions: SessionsService,
+    private readonly mail: MailService,
     config: AppConfig,
   ) {
     this.policy = policyFrom(config.env);
+    this.appUrl = config.env.APP_URL ?? config.env.FRONTEND_ORIGIN;
   }
 
   async login(email: string, password: string, request: Request) {
@@ -207,16 +214,17 @@ export class AuthService {
           data: {
             userId: user.id,
             tokenHash: hashToken(token),
-            expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+            expiresAt: new Date(Date.now() + RESET_MINUTES * 60 * 1000),
           },
         });
-        await this.prisma.mailOutbox.create({
-          data: {
-            toEmail: user.email,
-            subject: "Reset your Solektra OS password",
-            body: `Use this time-limited reset token: ${token}`,
-          },
-        });
+        // The link carries the token in the fragment, which browsers do not send to servers or in referrers.
+        const link = new URL(`/reset-password#token=${token}`, this.appUrl).toString();
+        try {
+          await this.mail.queue(user.email, { name: "password_reset", firstName: user.firstName, link, minutes: RESET_MINUTES });
+        } catch (error) {
+          // The answer must not differ for people with an account, so a failure here is logged and not shown.
+          this.logger.error(`Could not queue a password reset email: ${error instanceof Error ? error.message : "unknown error"}`);
+        }
         await this.audit.record({ actorId: user.id, action: "auth.password_reset_requested", resourceType: "user", resourceId: user.id });
       }
     }
