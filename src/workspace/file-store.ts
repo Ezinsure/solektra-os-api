@@ -1,7 +1,6 @@
 import { createReadStream, type ReadStream } from "node:fs";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { Injectable } from "@nestjs/common";
 
 /** Where uploaded bytes live. The database keeps only the key and metadata. */
 export interface FileStore {
@@ -13,9 +12,8 @@ export interface FileStore {
 export const FILE_STORE = Symbol("FILE_STORE");
 
 /** Default store: files on the server disk under ./storage. Fine for local development. */
-@Injectable()
 export class LocalFileStore implements FileStore {
-  constructor(private readonly root = path.join(process.cwd(), "storage")) {}
+  constructor(private readonly root: string) {}
 
   async put(key: string, body: Buffer): Promise<void> {
     await mkdir(this.root, { recursive: true });
