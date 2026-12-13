@@ -4,7 +4,7 @@ import { PrismaService } from "../../database/prisma.service";
 import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
 import { SessionsService } from "../auth/sessions.service";
-import { syncLeadRole } from "../organization/team-leads";
+import { syncLeadRoles } from "../organization/team-leads";
 import { hashPassword, passwordErrors } from "../security/password";
 
 export interface RoleAssignmentInput {
@@ -86,23 +86,28 @@ export class UsersService {
     this.assertDepartmentsInScope(scope, input.departmentIds);
     await this.validateInput(actorId, input, true);
     try {
-      const created = await this.prisma.$transaction(async (tx) => {
-        const user = await tx.user.create({
-          data: {
-            email: input.email.toLowerCase(),
-            passwordHash: await hashPassword(input.password!),
-            firstName: input.firstName.trim(),
-            lastName: input.lastName.trim(),
-            timezone: input.timezone ?? "Africa/Kigali",
-            departmentMemberships: {
-              create: input.departmentIds.map((departmentId) => ({ departmentId })),
+      // Hash before the transaction. scrypt is slow, and a remote database cannot wait for it.
+      const passwordHash = await hashPassword(input.password!);
+      const created = await this.prisma.$transaction(
+        async (tx) => {
+          const user = await tx.user.create({
+            data: {
+              email: input.email.toLowerCase(),
+              passwordHash,
+              firstName: input.firstName.trim(),
+              lastName: input.lastName.trim(),
+              timezone: input.timezone ?? "Africa/Kigali",
+              departmentMemberships: {
+                create: input.departmentIds.map((departmentId) => ({ departmentId })),
+              },
+              teamMemberships: { create: input.teamIds.map((teamId) => ({ teamId })) },
             },
-            teamMemberships: { create: input.teamIds.map((teamId) => ({ teamId })) },
-          },
-        });
-        await this.writeRoles(tx, user.id, input.roles);
-        return user;
-      });
+          });
+          await this.writeRoles(tx, user.id, input.roles);
+          return user;
+        },
+        { timeout: 20_000 },
+      );
       await this.audit.record({
         actorId,
         action: "users.create",
@@ -129,41 +134,51 @@ export class UsersService {
       await this.assertNotLastPlatformAdmin(userId);
     }
     const ledBefore = await this.prisma.team.findMany({ where: { leaderId: userId }, select: { id: true, departmentId: true } });
-    await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: userId },
-        data: {
-          email: input.email.toLowerCase(),
-          firstName: input.firstName.trim(),
-          lastName: input.lastName.trim(),
-          timezone: input.timezone ?? existing.timezone,
-          ...(input.password ? { passwordHash: await hashPassword(input.password) } : {}),
-        },
-      });
-      await tx.departmentMembership.deleteMany({ where: { userId } });
-      await tx.teamMembership.deleteMany({ where: { userId } });
-      await tx.userRole.deleteMany({ where: { userId } });
-      if (input.departmentIds.length > 0) {
-        await tx.departmentMembership.createMany({
-          data: input.departmentIds.map((departmentId) => ({ userId, departmentId })),
+    // Hash before the transaction. scrypt is slow, and a remote database cannot wait for it.
+    const passwordHash = input.password ? await hashPassword(input.password) : undefined;
+    const leaveLeadership = ledBefore
+      .filter((team) => !input.departmentIds.includes(team.departmentId) || !input.teamIds.includes(team.id))
+      .map((team) => team.id);
+    await this.prisma.$transaction(
+      async (tx) => {
+        await tx.user.update({
+          where: { id: userId },
+          data: {
+            email: input.email.toLowerCase(),
+            firstName: input.firstName.trim(),
+            lastName: input.lastName.trim(),
+            timezone: input.timezone ?? existing.timezone,
+            ...(passwordHash ? { passwordHash } : {}),
+          },
         });
-      }
-      if (input.teamIds.length > 0) {
-        await tx.teamMembership.createMany({
-          data: input.teamIds.map((teamId) => ({ userId, teamId })),
-        });
-      }
-      await this.writeRoles(tx, userId, input.roles);
-      // Leaving a team or its department ends the person's leadership of it.
-      for (const team of ledBefore) {
-        if (!input.departmentIds.includes(team.departmentId) || !input.teamIds.includes(team.id)) {
-          await tx.team.update({ where: { id: team.id }, data: { leaderId: null } });
+        await tx.departmentMembership.deleteMany({ where: { userId } });
+        await tx.teamMembership.deleteMany({ where: { userId } });
+        await tx.userRole.deleteMany({ where: { userId } });
+        if (input.departmentIds.length > 0) {
+          await tx.departmentMembership.createMany({
+            data: input.departmentIds.map((departmentId) => ({ userId, departmentId })),
+          });
         }
-      }
-      for (const departmentId of input.departmentIds) {
-        await syncLeadRole(tx, userId, departmentId);
-      }
-    });
+        if (input.teamIds.length > 0) {
+          await tx.teamMembership.createMany({
+            data: input.teamIds.map((teamId) => ({ userId, teamId })),
+          });
+        }
+        await this.writeRoles(tx, userId, input.roles);
+        // Leaving a team or its department ends the person's leadership of it.
+        if (leaveLeadership.length > 0) {
+          await tx.team.updateMany({ where: { id: { in: leaveLeadership } }, data: { leaderId: null } });
+        }
+        // The form cannot assign Team Lead. Only people who still lead a team need that role restored.
+        const stillLeadDepartments = [
+          ...new Set(ledBefore.filter((team) => !leaveLeadership.includes(team.id)).map((team) => team.departmentId)),
+        ];
+        if (stillLeadDepartments.length > 0) {
+          await syncLeadRoles(tx, userId, stillLeadDepartments);
+        }
+      },
+      { timeout: 20_000 },
+    );
     // Roles and memberships were rewritten: the next request must see them.
     this.access.invalidate();
     const credentialsChanged = Boolean(input.password) || input.email.toLowerCase() !== existing.email;
@@ -322,23 +337,26 @@ export class UsersService {
   }
 
   private async writeRoles(tx: Prisma.TransactionClient, userId: string, roles: RoleAssignmentInput[]) {
-    for (const role of roles) {
-      const record = await tx.role.findUnique({ where: { key: role.roleKey } });
-      if (!record) {
+    if (roles.length === 0) return;
+    const keys = [...new Set(roles.map((role) => role.roleKey))];
+    const records = await tx.role.findMany({ where: { key: { in: keys } } });
+    const byKey = new Map(records.map((record) => [record.key, record.id]));
+    for (const key of keys) {
+      if (!byKey.has(key)) {
         throw new UnprocessableEntityException({
           message: "Validation failed.",
-          errors: { roles: [`Unknown role ${role.roleKey}.`] },
+          errors: { roles: [`Unknown role ${key}.`] },
         });
       }
-      await tx.userRole.create({
-        data: {
-          userId,
-          roleId: record.id,
-          departmentId: role.departmentId ?? null,
-          teamId: role.teamId ?? null,
-        },
-      });
     }
+    await tx.userRole.createMany({
+      data: roles.map((role) => ({
+        userId,
+        roleId: byKey.get(role.roleKey)!,
+        departmentId: role.departmentId ?? null,
+        teamId: role.teamId ?? null,
+      })),
+    });
   }
 }
 
