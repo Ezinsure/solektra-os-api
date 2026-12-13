@@ -16,6 +16,8 @@ export class WorkspaceController {
   }
 
   @RateLimit({ bucket: "search", limit: 60, windowMs: 60_000 })
+  /** Results are filtered per type inside the service (projects, tasks, meetings, people). */
+  @RequirePermission("departments.view")
   @Get("search")
   search(@Req() request: Request, @Query() query: SearchQueryDto) {
     return this.workspace.search(request.currentUser!.id, query.q ?? "");

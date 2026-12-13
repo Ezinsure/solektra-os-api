@@ -11,4 +11,11 @@ export class HealthController {
   check() {
     return this.healthService.check();
   }
+
+  /** Liveness is enough for process checks. Readiness also checks the database. */
+  @Public()
+  @Get("ready")
+  ready() {
+    return this.healthService.check();
+  }
 }

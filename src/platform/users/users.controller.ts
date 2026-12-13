@@ -14,6 +14,7 @@ export class UsersController {
     return this.users.list(request.currentUser!.id, query);
   }
 
+  @RequirePermission("users.view")
   @Get(":id")
   get(@Req() request: Request, @Param("id", ParseUUIDPipe) id: string) {
     return this.users.get(request.currentUser!.id, id);

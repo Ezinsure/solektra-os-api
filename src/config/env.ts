@@ -33,6 +33,10 @@ const schema = z.object({
     .enum(["true", "false"])
     .optional()
     .transform((value) => (value === undefined ? undefined : value === "true")),
+  /** local (default) keeps files on disk. s3 is reserved for production object storage; see DEPLOYMENT.md. */
+  FILE_STORAGE: z.enum(["local", "s3"]).default("local"),
+  FILE_S3_BUCKET: z.string().min(1).optional(),
+  FILE_S3_REGION: z.string().min(1).optional(),
   DEFAULT_TIMEZONE: z.string().min(1).default("Africa/Kigali"),
   ORGANIZATION_NAME: z.string().min(1).default("Solektra Rwanda"),
 });

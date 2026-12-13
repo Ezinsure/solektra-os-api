@@ -1,6 +1,6 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Req } from "@nestjs/common";
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Req, Res } from "@nestjs/common";
 import { IsBoolean } from "class-validator";
-import { Request } from "express";
+import { Request, Response } from "express";
 import { RequirePermission } from "../platform/access/auth.decorators";
 import { NotificationsService } from "./notifications.service";
 
@@ -24,8 +24,16 @@ export class NotificationsController {
 
   @RequirePermission("notifications.view")
   @Get("unread-count")
-  unreadCount(@Req() request: Request) {
-    return this.notifications.unreadCount(request.currentUser!.id);
+  async unreadCount(@Req() request: Request, @Res({ passthrough: true }) response: Response) {
+    const result = await this.notifications.unreadCount(request.currentUser!.id);
+    const tag = `W/"${result.data.count}"`;
+    response.setHeader("ETag", tag);
+    response.setHeader("Cache-Control", "private, no-cache");
+    if (request.headers["if-none-match"] === tag) {
+      response.status(304);
+      return;
+    }
+    return result;
   }
 
   @RequirePermission("notifications.view")

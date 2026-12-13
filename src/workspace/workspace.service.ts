@@ -1,14 +1,13 @@
-import { createReadStream } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { Injectable, NotFoundException, StreamableFile, UnprocessableEntityException } from "@nestjs/common";
+import { Inject, Injectable, NotFoundException, StreamableFile, UnprocessableEntityException } from "@nestjs/common";
+import type { Readable } from "node:stream";
 import { PrismaService } from "../database/prisma.service";
 import { describeActivity } from "../engineering/activity";
 import { grantAllows, visibleDepartmentIds } from "../platform/access/catalog";
 import { AccessService } from "../platform/access/access.service";
 import { AuditService } from "../platform/audit/audit.service";
 import { ALLOWED_FILE_TYPES, matchesDeclaredType } from "./file-type";
+import { FILE_STORE, FileStore } from "./file-store";
 
 export interface UploadedPayload {
   originalname: string;
@@ -34,6 +33,7 @@ export class WorkspaceService {
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    @Inject(FILE_STORE) private readonly files: FileStore,
   ) {}
 
   async modules(actorId: string) {
@@ -198,14 +198,12 @@ export class WorkspaceService {
     if (!department) throw new UnprocessableEntityException({ message: "Validation failed.", errors: { departmentId: ["Department not found."] } });
     await this.assertAttachable(input);
     const storageKey = randomUUID();
-    const directory = path.join(process.cwd(), "storage");
-    await mkdir(directory, { recursive: true });
-    await writeFile(path.join(directory, storageKey), file.buffer);
+    await this.files.put(storageKey, file.buffer);
     const record = await this.prisma.storedFile.create({
       data: {
         departmentId: input.departmentId,
         uploadedById: actorId,
-        fileName: path.basename(file.originalname).slice(0, 180) || "file",
+        fileName: baseName(file.originalname).slice(0, 180) || "file",
         storageKey,
         mimeType: file.mimetype,
         sizeBytes: file.size,
@@ -268,12 +266,17 @@ export class WorkspaceService {
       resourceId: id,
       departmentId: record.departmentId,
     });
-    const stream = createReadStream(path.join(process.cwd(), "storage", record.storageKey));
+    const stream = (await this.files.open(record.storageKey)) as Readable;
     return new StreamableFile(stream, {
       type: record.mimeType,
       disposition: `attachment; filename="${record.fileName.split('"').join("")}"`,
     });
   }
+}
+
+function baseName(name: string): string {
+  const parts = name.replace(/\\/g, "/").split("/");
+  return parts[parts.length - 1] || "file";
 }
 
 export interface SearchHit {

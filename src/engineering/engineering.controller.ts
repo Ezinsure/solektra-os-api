@@ -95,21 +95,26 @@ export class EngineeringController {
     return this.engineering.comments(request.currentUser!.id, id, query);
   }
 
+  /** The service chooses tasks.create or bugs.create from the kind. This gate requires seeing work first. */
+  @RequirePermission("tasks.view")
   @Post("work")
   createWork(@Req() request: Request, @Body() body: CreateWorkDto) {
     return this.engineering.createWork(request.currentUser!.id, body);
   }
 
+  @RequirePermission("tasks.view")
   @Patch("work/:id")
   updateWork(@Req() request: Request, @Param("id", ParseUUIDPipe) id: string, @Body() body: UpdateWorkDto) {
     return this.engineering.updateWork(request.currentUser!.id, id, body);
   }
 
+  @RequirePermission("tasks.view")
   @Post("work/:id/dependencies")
   addDependency(@Req() request: Request, @Param("id", ParseUUIDPipe) id: string, @Body() body: DependencyDto) {
     return this.engineering.addDependency(request.currentUser!.id, id, body.dependsOnId);
   }
 
+  @RequirePermission("comments.create")
   @Post("work/:id/comments")
   comment(@Req() request: Request, @Param("id", ParseUUIDPipe) id: string, @Body() body: CommentDto) {
     return this.engineering.comment(request.currentUser!.id, id, body.body);

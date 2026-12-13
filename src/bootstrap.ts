@@ -1,5 +1,6 @@
 import { INestApplication, UnprocessableEntityException, ValidationPipe } from "@nestjs/common";
 import { NestExpressApplication } from "@nestjs/platform-express";
+import compression from "compression";
 import cookieParser from "cookie-parser";
 import { NextFunction, Request, Response } from "express";
 import session from "express-session";
@@ -44,6 +45,8 @@ export function configureApp(app: INestApplication): void {
   express.disable("x-powered-by");
   express.useBodyParser("json", { limit: BODY_LIMIT });
   express.useBodyParser("urlencoded", { limit: BODY_LIMIT, extended: true });
+  // Gzip (and brotli when the client asks and Node supports it) for JSON and other compressible bodies.
+  express.use(compression({ threshold: 1024 }));
 
   app.setGlobalPrefix("api/v1");
   app.use(
