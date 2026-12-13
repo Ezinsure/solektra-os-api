@@ -1,32 +1,24 @@
 import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
-import { AccountStatus } from "@prisma/client";
-import { Request } from "express";
-import { PrismaService } from "../../database/prisma.service";
+import { Request, Response } from "express";
+import { AppConfig } from "../../config/app-config.service";
+import { expiryOf, judge, policyFrom, SessionPolicy, shouldTouch } from "../auth/session-policy";
+import { AccessService } from "./access.service";
 import { IS_PUBLIC } from "./auth.decorators";
 
-const USER_TTL_MS = 20_000;
-
-interface CachedUser {
-  at: number;
-  user: {
-    id: string;
-    email: string;
-    firstName: string;
-    lastName: string;
-    status: AccountStatus;
-    timezone: string;
-  };
-}
-
-const activeUsers = new Map<string, CachedUser>();
+export const SESSION_EXPIRES_HEADER = "X-Session-Expires-At";
 
 @Injectable()
 export class SessionAuthGuard implements CanActivate {
+  private readonly policy: SessionPolicy;
+
   constructor(
     private readonly reflector: Reflector,
-    private readonly prisma: PrismaService,
-  ) {}
+    private readonly access: AccessService,
+    config: AppConfig,
+  ) {
+    this.policy = policyFrom(config.env);
+  }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC, [
@@ -37,25 +29,36 @@ export class SessionAuthGuard implements CanActivate {
       return true;
     }
 
-    const request = context.switchToHttp().getRequest<Request>();
+    const http = context.switchToHttp();
+    const request = http.getRequest<Request>();
     const userId = request.session?.userId;
     if (!userId) {
       throw new UnauthorizedException("Authentication required.");
     }
 
-    const cached = activeUsers.get(userId);
-    const fresh = Boolean(cached && Date.now() - cached.at < USER_TTL_MS);
-    const user = fresh
-      ? cached!.user
-      : await this.prisma.user.findUnique({
-          where: { id: userId },
-          select: { id: true, email: true, firstName: true, lastName: true, status: true, timezone: true },
-        });
-    if (!user || user.status !== AccountStatus.ACTIVE) {
-      activeUsers.delete(userId);
+    const now = Date.now();
+    const verdict = judge(request.session, now, this.policy);
+    if (verdict !== "ok") {
+      await this.endSession(request);
+      throw new UnauthorizedException({
+        message:
+          verdict === "idle"
+            ? "You were signed out after a period of inactivity. Sign in again."
+            : "Your session reached its maximum length. Sign in again.",
+        code: "SESSION_EXPIRED",
+      });
+    }
+
+    const user = await this.access.activeUser(userId);
+    if (!user) {
       throw new UnauthorizedException("Authentication required.");
     }
-    if (!fresh) activeUsers.set(userId, { at: Date.now(), user });
+
+    if (request.session.startedAt === undefined) request.session.startedAt = now;
+    // Polling by an open tab is not activity by the person, so it does not extend the session.
+    const background = request.get("x-background-request") === "1";
+    if (!background && shouldTouch(request.session, now, this.policy)) request.session.lastSeenAt = now;
+    http.getResponse<Response>().setHeader(SESSION_EXPIRES_HEADER, expiryOf(request.session, now, this.policy).expiresAt.toISOString());
 
     request.currentUser = {
       id: user.id,
@@ -66,5 +69,9 @@ export class SessionAuthGuard implements CanActivate {
       timezone: user.timezone,
     };
     return true;
+  }
+
+  private endSession(request: Request): Promise<void> {
+    return new Promise((resolve) => request.session.destroy(() => resolve()));
   }
 }

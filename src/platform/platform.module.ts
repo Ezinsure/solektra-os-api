@@ -5,7 +5,10 @@ import { PermissionGuard } from "./access/permission.guard";
 import { SessionAuthGuard } from "./access/session-auth.guard";
 import { AuditService } from "./audit/audit.service";
 import { AuthController } from "./auth/auth.controller";
-import { AuthService, LoginThrottle } from "./auth/auth.service";
+import { AuthService } from "./auth/auth.service";
+import { SessionsService } from "./auth/sessions.service";
+import { RateLimitGuard } from "./access/rate-limit.guard";
+import { RateLimitService } from "./security/rate-limit.service";
 import { OrganizationController } from "./organization/organization.controller";
 import { OrganizationService } from "./organization/organization.service";
 import { FoundationSeed } from "./seed/foundation.seed";
@@ -18,13 +21,15 @@ import { UsersService } from "./users/users.service";
     AccessService,
     AuditService,
     AuthService,
-    LoginThrottle,
+    SessionsService,
+    RateLimitService,
     UsersService,
     OrganizationService,
     FoundationSeed,
     { provide: APP_GUARD, useClass: SessionAuthGuard },
     { provide: APP_GUARD, useClass: PermissionGuard },
+    { provide: APP_GUARD, useClass: RateLimitGuard },
   ],
-  exports: [AccessService, AuditService, FoundationSeed],
+  exports: [AccessService, AuditService, FoundationSeed, RateLimitService, SessionsService],
 })
 export class PlatformModule {}

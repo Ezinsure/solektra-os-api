@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req } from "@nestjs/common";
 import { Request } from "express";
 import { RequirePermission } from "../access/auth.decorators";
-import { CreateDepartmentDto, CreateTeamDto, UpdateDepartmentDto, UpdateTeamDto } from "./organization.dto";
+import { AuditQueryDto, CreateDepartmentDto, CreateTeamDto, TeamListQueryDto, UpdateDepartmentDto, UpdateTeamDto } from "./organization.dto";
 import { OrganizationService } from "./organization.service";
 
 @Controller()
@@ -38,8 +38,8 @@ export class OrganizationController {
 
   @RequirePermission("teams.view")
   @Get("teams")
-  listTeams(@Req() request: Request, @Query("departmentId") departmentId?: string) {
-    return this.organization.listTeams(request.currentUser!.id, departmentId);
+  listTeams(@Req() request: Request, @Query() query: TeamListQueryDto) {
+    return this.organization.listTeams(request.currentUser!.id, query.departmentId);
   }
 
   @RequirePermission("teams.manage")
@@ -74,7 +74,7 @@ export class OrganizationController {
 
   @RequirePermission("audit.view")
   @Get("audit")
-  listAudit(@Req() request: Request, @Query("page") page?: string, @Query("limit") limit?: string) {
-    return this.organization.listAudit(request.currentUser!.id, Number(page ?? 1), Number(limit ?? 20));
+  listAudit(@Req() request: Request, @Query() query: AuditQueryDto) {
+    return this.organization.listAudit(request.currentUser!.id, query);
   }
 }

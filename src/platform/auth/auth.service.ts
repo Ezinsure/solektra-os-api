@@ -1,58 +1,78 @@
-import { HttpException, HttpStatus, Injectable, UnauthorizedException, UnprocessableEntityException } from "@nestjs/common";
+import { Injectable, UnauthorizedException, UnprocessableEntityException } from "@nestjs/common";
 import { AccountStatus } from "@prisma/client";
 import { Request } from "express";
+import { AppConfig } from "../../config/app-config.service";
 import { PrismaService } from "../../database/prisma.service";
-import { hashPassword, hashToken, newToken, passwordErrors, verifyPassword } from "../security/password";
 import { AuditService } from "../audit/audit.service";
+import { hashPassword, hashToken, newToken, passwordErrors, verifyPassword } from "../security/password";
+import { RateLimitService, RateRule, tooMany } from "../security/rate-limit.service";
+import { expiryOf, policyFrom, SessionPolicy } from "./session-policy";
+import { SessionsService } from "./sessions.service";
 
-@Injectable()
-export class LoginThrottle {
-  private readonly attempts = new Map<string, number[]>();
-  private readonly limit = 5;
-  private readonly windowMs = 15 * 60 * 1000;
+/** Failed sign-ins for one address and account. A success clears the count. */
+const LOGIN_ACCOUNT: RateRule = { limit: 5, windowMs: 15 * 60_000 };
+/** Failed sign-ins from one address, across accounts. Slows guessing of many accounts. */
+const LOGIN_ADDRESS: RateRule = { limit: 40, windowMs: 15 * 60_000 };
+/** Reset emails requested for one account. Extra requests are ignored without telling the caller. */
+const RESET_ACCOUNT: RateRule = { limit: 3, windowMs: 60 * 60_000 };
 
-  assertAllowed(key: string): void {
-    const recent = this.recent(key);
-    if (recent.length >= this.limit) {
-      throw new HttpException("Too many sign-in attempts. Try again later.", HttpStatus.TOO_MANY_REQUESTS);
-    }
-  }
-
-  recordFailure(key: string): void {
-    this.attempts.set(key, [...this.recent(key), Date.now()]);
-  }
-
-  clear(key: string): void {
-    this.attempts.delete(key);
-  }
-
-  private recent(key: string): number[] {
-    const now = Date.now();
-    return (this.attempts.get(key) ?? []).filter((timestamp) => now - timestamp < this.windowMs);
-  }
+/**
+ * Verified when the account does not exist, so a sign-in takes about as long either way and the
+ * response time does not reveal whether an email is registered.
+ */
+let decoyHash: Promise<string> | undefined;
+function decoy(): Promise<string> {
+  decoyHash ??= hashPassword("decoy-password-for-equal-timing-1");
+  return decoyHash;
 }
 
 @Injectable()
 export class AuthService {
+  private readonly policy: SessionPolicy;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
-    private readonly throttle: LoginThrottle,
-  ) {}
+    private readonly limits: RateLimitService,
+    private readonly sessions: SessionsService,
+    config: AppConfig,
+  ) {
+    this.policy = policyFrom(config.env);
+  }
 
   async login(email: string, password: string, request: Request) {
-    const key = `${request.ip}:${email.toLowerCase()}`;
-    this.throttle.assertAllowed(key);
+    const address = request.ip ?? "unknown";
+    const accountKey = `login:${address}:${email.toLowerCase()}`;
+    const addressKey = `login-address:${address}`;
+    const [account, fromAddress] = await Promise.all([
+      this.limits.peek(accountKey, LOGIN_ACCOUNT),
+      this.limits.peek(addressKey, LOGIN_ADDRESS),
+    ]);
+    if (account.count >= LOGIN_ACCOUNT.limit) throw tooMany("Too many sign-in attempts. Try again later.", account.retryAfterSeconds);
+    if (fromAddress.count >= LOGIN_ADDRESS.limit) throw tooMany("Too many sign-in attempts. Try again later.", fromAddress.retryAfterSeconds);
+
     const user = await this.prisma.user.findUnique({ where: { email: email.toLowerCase() } });
-    const valid = user ? await verifyPassword(password, user.passwordHash) : false;
+    const valid = await verifyPassword(password, user ? user.passwordHash : await decoy());
     if (!user || !valid || user.status !== AccountStatus.ACTIVE) {
-      this.throttle.recordFailure(key);
+      await Promise.all([this.limits.hit(accountKey, LOGIN_ACCOUNT), this.limits.hit(addressKey, LOGIN_ADDRESS)]);
+      await this.audit.record({
+        actorId: user?.id ?? null,
+        action: "auth.login_failed",
+        resourceType: "user",
+        resourceId: user?.id ?? null,
+        metadata: { reason: !user ? "unknown_account" : !valid ? "wrong_password" : "inactive_account", ip: address },
+      });
       throw new UnauthorizedException("The email or password is incorrect.");
     }
-    this.throttle.clear(key);
+    await this.limits.reset(accountKey);
     await regenerate(request);
+    const now = Date.now();
     request.session.userId = user.id;
     request.session.csrfToken = newToken();
+    request.session.startedAt = now;
+    request.session.lastSeenAt = now;
+    request.session.userAgent = (request.get("user-agent") ?? "").slice(0, 300);
+    request.session.ip = address;
     await this.audit.record({
       actorId: user.id,
       action: "auth.login",
@@ -84,7 +104,31 @@ export class AuthService {
     return { message: "Signed out.", data: { signedOut: true } };
   }
 
-  async me(userId: string) {
+  /** Signs the user out of every device, including this one. */
+  async logoutEverywhere(request: Request) {
+    const userId = request.session.userId!;
+    const ended = await this.sessions.endAll(userId, "signed_out_everywhere");
+    await new Promise<void>((resolve) => request.session.destroy(() => resolve()));
+    return { message: "Signed out on every device.", data: { ended } };
+  }
+
+  /** Counts as activity and reports when the session now ends. Used by "stay signed in". */
+  extend(request: Request) {
+    request.session.lastSeenAt = Date.now();
+    return { message: "Session extended.", data: this.sessionInfo(request) };
+  }
+
+  sessionInfo(request: Request) {
+    const { idleExpiresAt, absoluteExpiresAt, expiresAt } = expiryOf(request.session, Date.now(), this.policy);
+    return {
+      expiresAt,
+      idleExpiresAt,
+      absoluteExpiresAt,
+      idleMinutes: Math.round(this.policy.idleMs / 60_000),
+    };
+  }
+
+  async me(userId: string, request?: Request) {
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { id: userId },
       include: {
@@ -127,11 +171,12 @@ export class AuthService {
           teamId: assignment.teamId,
         })),
         grants,
+        ...(request ? { session: this.sessionInfo(request) } : {}),
       },
     };
   }
 
-  async changePassword(userId: string, currentPassword: string, nextPassword: string) {
+  async changePassword(userId: string, currentPassword: string, nextPassword: string, request: Request) {
     this.ensurePassword(nextPassword);
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
     if (!(await verifyPassword(currentPassword, user.passwordHash))) {
@@ -141,7 +186,8 @@ export class AuthService {
       where: { id: userId },
       data: { passwordHash: await hashPassword(nextPassword) },
     });
-    await this.prisma.session.deleteMany({ where: { userId } });
+    await this.sessions.endAll(userId);
+    await new Promise<void>((resolve) => request.session.destroy(() => resolve()));
     await this.audit.record({
       actorId: userId,
       action: "auth.password_changed",
@@ -154,21 +200,25 @@ export class AuthService {
   async requestPasswordReset(email: string) {
     const user = await this.prisma.user.findUnique({ where: { email: email.toLowerCase() } });
     if (user && user.status === AccountStatus.ACTIVE) {
-      const token = newToken();
-      await this.prisma.passwordReset.create({
-        data: {
-          userId: user.id,
-          tokenHash: hashToken(token),
-          expiresAt: new Date(Date.now() + 30 * 60 * 1000),
-        },
-      });
-      await this.prisma.mailOutbox.create({
-        data: {
-          toEmail: user.email,
-          subject: "Reset your Solektra OS password",
-          body: `Use this time-limited reset token: ${token}`,
-        },
-      });
+      const state = await this.limits.hit(`reset-account:${user.id}`, RESET_ACCOUNT);
+      if (state.allowed) {
+        const token = newToken();
+        await this.prisma.passwordReset.create({
+          data: {
+            userId: user.id,
+            tokenHash: hashToken(token),
+            expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+          },
+        });
+        await this.prisma.mailOutbox.create({
+          data: {
+            toEmail: user.email,
+            subject: "Reset your Solektra OS password",
+            body: `Use this time-limited reset token: ${token}`,
+          },
+        });
+        await this.audit.record({ actorId: user.id, action: "auth.password_reset_requested", resourceType: "user", resourceId: user.id });
+      }
     }
     return {
       message: "If an active account exists for that email, password reset instructions have been sent.",
@@ -188,8 +238,8 @@ export class AuthService {
         data: { passwordHash: await hashPassword(nextPassword) },
       }),
       this.prisma.passwordReset.update({ where: { id: reset.id }, data: { usedAt: new Date() } }),
-      this.prisma.session.deleteMany({ where: { userId: reset.userId } }),
     ]);
+    await this.sessions.endAll(reset.userId);
     await this.audit.record({
       actorId: reset.userId,
       action: "auth.password_reset",

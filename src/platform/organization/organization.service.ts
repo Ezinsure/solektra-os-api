@@ -5,6 +5,17 @@ import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
 import { syncLeadRole } from "./team-leads";
 
+export interface AuditFilters {
+  page?: number;
+  limit?: number;
+  action?: string;
+  actorId?: string;
+  resourceType?: string;
+  departmentId?: string;
+  from?: string;
+  to?: string;
+}
+
 @Injectable()
 export class OrganizationService {
   constructor(
@@ -113,6 +124,7 @@ export class OrganizationService {
       await tx.userRole.deleteMany({ where: { departmentId: id } });
       await tx.department.delete({ where: { id } });
     });
+    this.access.invalidate();
     await this.audit.record({ actorId, action: "departments.delete", resourceType: "department", resourceId: id, metadata: { code: department.code } });
     return { message: "Department deleted.", data: { id } };
   }
@@ -137,6 +149,7 @@ export class OrganizationService {
         if (input.leaderId) await this.seatLeader(tx, input.leaderId, created.id, input.departmentId);
         return created;
       });
+      this.access.invalidate();
       await this.audit.record({
         actorId,
         action: "teams.create",
@@ -177,6 +190,7 @@ export class OrganizationService {
         }
         return result;
       });
+      this.access.invalidate();
       await this.audit.record({ actorId, action: "teams.update", resourceType: "team", resourceId: id, departmentId: team.departmentId, metadata: { leaderChanged: changesLeader } });
       return { message: "Team updated.", data: updated };
     } catch (error) {
@@ -202,6 +216,7 @@ export class OrganizationService {
       await tx.team.delete({ where: { id } });
       if (team.leaderId) await syncLeadRole(tx, team.leaderId, team.departmentId);
     });
+    this.access.invalidate();
     await this.audit.record({ actorId, action: "teams.delete", resourceType: "team", resourceId: id, departmentId: team.departmentId, metadata: { name: team.name } });
     return { message: "Team deleted.", data: { id } };
   }
@@ -243,11 +258,25 @@ export class OrganizationService {
     };
   }
 
-  async listAudit(actorId: string, page = 1, limit = 20) {
+  async listAudit(actorId: string, query: AuditFilters = {}) {
     const scope = await this.access.departmentScope(actorId, "audit.view");
-    const safePage = Math.max(1, page);
-    const safeLimit = Math.min(100, Math.max(1, limit));
-    const where = scope === "all" ? {} : { departmentId: { in: scope } };
+    const safePage = Math.max(1, query.page ?? 1);
+    const safeLimit = Math.min(100, Math.max(1, query.limit ?? 20));
+    const created = {
+      ...(query.from ? { gte: new Date(query.from) } : {}),
+      ...(query.to ? { lte: new Date(query.to) } : {}),
+    };
+    const departmentId = query.departmentId && (scope === "all" || scope.includes(query.departmentId)) ? query.departmentId : undefined;
+    if (query.departmentId && !departmentId) {
+      return { message: "Audit log retrieved.", data: [], pagination: { page: 1, limit: safeLimit, total: 0, totalPages: 1 } };
+    }
+    const where: Prisma.AuditLogWhereInput = {
+      ...(departmentId ? { departmentId } : scope === "all" ? {} : { departmentId: { in: scope } }),
+      ...(query.action ? { action: query.action.endsWith(".") ? { startsWith: query.action } : query.action } : {}),
+      ...(query.actorId ? { actorId: query.actorId } : {}),
+      ...(query.resourceType ? { resourceType: query.resourceType } : {}),
+      ...(Object.keys(created).length > 0 ? { createdAt: created } : {}),
+    };
     const total = await this.prisma.auditLog.count({ where });
     const records = await this.prisma.auditLog.findMany({
       where,

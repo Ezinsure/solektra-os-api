@@ -1,4 +1,5 @@
-import { IsOptional, IsUUID, Matches } from "class-validator";
+import { ProjectHealth } from "@prisma/client";
+import { IsEnum, IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength, ValidateIf } from "class-validator";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -17,4 +18,22 @@ export class PortfolioQueryDto extends PeriodQueryDto {
   @IsOptional()
   @IsUUID()
   departmentId?: string;
+}
+
+export class ExportQueryDto extends PortfolioQueryDto {
+  @IsOptional()
+  @IsIn(["engineering", "management"])
+  kind?: "engineering" | "management";
+}
+
+export class HealthDto {
+  /** A health value, or null to return to the automatic assessment. */
+  @ValidateIf((_, value) => value !== null)
+  @IsEnum(ProjectHealth)
+  health!: ProjectHealth | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  note?: string;
 }

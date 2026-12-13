@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Query, Req } from "@nestjs/common";
-import { ProjectHealth } from "@prisma/client";
 import { Request } from "express";
-import { RequirePermission } from "../platform/access/auth.decorators";
+import { RateLimit, RequirePermission } from "../platform/access/auth.decorators";
+import { ExportQueryDto, HealthDto } from "./insights.dto";
 import { ReportingService } from "./reporting.service";
 
 @Controller("reporting")
@@ -21,18 +21,13 @@ export class ReportingController {
   }
 
   @RequirePermission("reports.export")
+  @RateLimit({ bucket: "export", limit: 10, windowMs: 10 * 60_000 })
   @Get("export")
-  exportReport(
-    @Req() request: Request,
-    @Query("kind") kind: "engineering" | "management" = "management",
-    @Query("departmentId") departmentId?: string,
-    @Query("from") from?: string,
-    @Query("to") to?: string,
-  ) {
-    return this.reporting.exportReport(request.currentUser!.id, kind === "engineering" ? "engineering" : "management", {
-      departmentId,
-      from,
-      to,
+  exportReport(@Req() request: Request, @Query() query: ExportQueryDto) {
+    return this.reporting.exportReport(request.currentUser!.id, query.kind === "engineering" ? "engineering" : "management", {
+      departmentId: query.departmentId,
+      from: query.from,
+      to: query.to,
     });
   }
 
@@ -41,7 +36,7 @@ export class ReportingController {
   setHealth(
     @Req() request: Request,
     @Param("id", ParseUUIDPipe) id: string,
-    @Body() body: { health: ProjectHealth | null; note?: string },
+    @Body() body: HealthDto,
   ) {
     return this.reporting.setHealth(request.currentUser!.id, id, body);
   }

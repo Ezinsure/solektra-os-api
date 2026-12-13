@@ -13,6 +13,7 @@ import {
   IsString,
   IsUUID,
   Matches,
+  Max,
   MaxLength,
   Min,
   MinLength,
@@ -55,6 +56,7 @@ export class UpdateSprintDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(2_147_483_647)
   version!: number;
 
   @IsOptional()
@@ -87,6 +89,7 @@ export class StartSprintDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(2_147_483_647)
   version!: number;
 
   @IsOptional()
@@ -104,6 +107,7 @@ export class CompleteSprintDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(2_147_483_647)
   version!: number;
 
   /** The planned sprint that receives unfinished work. Leave out or send null to return it to the backlog. */

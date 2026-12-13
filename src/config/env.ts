@@ -11,6 +11,12 @@ const schema = z.object({
   FRONTEND_ORIGIN: z.string().url().default("http://localhost:5173"),
   SESSION_SECRET: z.string().min(32),
   SESSION_COOKIE_NAME: z.string().min(1).default("solektra.sid"),
+  /** A session ends after this many minutes without a request. */
+  SESSION_IDLE_MINUTES: z.coerce.number().int().min(1).max(480).default(30),
+  /** A session ends this many hours after sign-in, however active it is. */
+  SESSION_ABSOLUTE_HOURS: z.coerce.number().int().min(1).max(72).default(8),
+  /** How many reverse proxies sit in front of the server. Needed for the real client address. */
+  TRUST_PROXY: z.coerce.number().int().min(0).max(5).default(0),
   DEFAULT_TIMEZONE: z.string().min(1).default("Africa/Kigali"),
   ORGANIZATION_NAME: z.string().min(1).default("Solektra Rwanda"),
 });

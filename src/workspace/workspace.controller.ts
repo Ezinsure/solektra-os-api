@@ -1,7 +1,8 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req, UploadedFile, UseInterceptors } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
 import { Request } from "express";
-import { RequirePermission } from "../platform/access/auth.decorators";
+import { RateLimit, RequirePermission } from "../platform/access/auth.decorators";
+import { FileListQueryDto, SearchQueryDto, UploadBodyDto } from "./workspace.dto";
 import { UploadedPayload, WorkspaceService } from "./workspace.service";
 
 @Controller("workspace")
@@ -14,9 +15,10 @@ export class WorkspaceController {
     return this.workspace.modules(request.currentUser!.id);
   }
 
+  @RateLimit({ bucket: "search", limit: 60, windowMs: 60_000 })
   @Get("search")
-  search(@Req() request: Request, @Query("q") query = "") {
-    return this.workspace.search(request.currentUser!.id, query);
+  search(@Req() request: Request, @Query() query: SearchQueryDto) {
+    return this.workspace.search(request.currentUser!.id, query.q ?? "");
   }
 
   @RequirePermission("tasks.view")
@@ -27,17 +29,18 @@ export class WorkspaceController {
 
   @RequirePermission("files.manage")
   @Get("files")
-  files(@Req() request: Request, @Query("resourceType") resourceType?: string, @Query("resourceId") resourceId?: string) {
-    return this.workspace.listFiles(request.currentUser!.id, resourceType, resourceId);
+  files(@Req() request: Request, @Query() query: FileListQueryDto) {
+    return this.workspace.listFiles(request.currentUser!.id, query.resourceType, query.resourceId);
   }
 
   @RequirePermission("files.manage")
+  @RateLimit({ bucket: "upload", limit: 30, windowMs: 10 * 60_000 })
   @Post("files")
-  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: 10_000_000 } }))
+  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: 10_000_000, files: 1, fields: 5 } }))
   upload(
     @Req() request: Request,
     @UploadedFile() file: UploadedPayload,
-    @Body() body: { departmentId: string; resourceType?: string; resourceId?: string },
+    @Body() body: UploadBodyDto,
   ) {
     return this.workspace.upload(request.currentUser!.id, file, body);
   }

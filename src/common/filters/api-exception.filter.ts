@@ -35,6 +35,11 @@ export class ApiExceptionFilter implements ExceptionFilter {
       );
     }
 
+    if (status === HttpStatus.TOO_MANY_REQUESTS) {
+      const retry = (body.data as { retryAfterSeconds?: number } | undefined)?.retryAfterSeconds;
+      if (typeof retry === "number") response.setHeader("Retry-After", String(retry));
+    }
+
     response.status(status).json(body);
   }
 
@@ -45,6 +50,8 @@ export class ApiExceptionFilter implements ExceptionFilter {
     if (exception instanceof Prisma.PrismaClientKnownRequestError && exception.code === "P2002") {
       return HttpStatus.CONFLICT;
     }
+    const parser = parserError(exception);
+    if (parser) return parser.status;
     return HttpStatus.INTERNAL_SERVER_ERROR;
   }
 
@@ -83,6 +90,18 @@ export class ApiExceptionFilter implements ExceptionFilter {
       return { success: false, message: "A record with these details already exists." };
     }
 
+    const parser = parserError(exception);
+    if (parser) return { success: false, message: parser.message };
     return { success: false, message: "An unexpected error occurred." };
   }
+}
+
+/** Errors raised by the body parser, such as a body that is too large or not valid JSON. They are the caller's mistake, not a server fault. */
+function parserError(exception: unknown): { status: number; message: string } | null {
+  if (typeof exception !== "object" || exception === null) return null;
+  const { status, type } = exception as { status?: unknown; type?: unknown };
+  if (typeof status !== "number" || status < 400 || status > 499 || typeof type !== "string") return null;
+  if (type === "entity.too.large") return { status: 413, message: "The request is too large." };
+  if (type === "entity.parse.failed") return { status: 400, message: "The request body is not valid JSON." };
+  return { status, message: "The request could not be read." };
 }

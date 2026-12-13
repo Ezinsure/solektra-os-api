@@ -1,6 +1,6 @@
 import { PointKind, WorkPriority } from "@prisma/client";
 import { Transform } from "class-transformer";
-import { IsEnum, IsInt, IsISO8601, IsObject, IsOptional, IsString, IsUUID, Matches, MaxLength, Min, MinLength } from "class-validator";
+import { IsEnum, IsInt, IsISO8601, IsObject, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength } from "class-validator";
 
 const trim = ({ value }: { value: unknown }) => (typeof value === "string" ? value.trim() : value);
 
@@ -15,6 +15,7 @@ export class CreateSectionDto {
 export class UpdateSectionDto {
   @IsInt()
   @Min(1)
+  @Max(2_147_483_647)
   version!: number;
 
   @IsOptional()
@@ -28,6 +29,7 @@ export class UpdateSectionDto {
   @IsOptional()
   @IsInt()
   @Min(0)
+  @Max(100_000)
   position?: number;
 }
 
@@ -43,6 +45,7 @@ export class CreatePointDto {
 export class UpdatePointDto {
   @IsInt()
   @Min(1)
+  @Max(2_147_483_647)
   version!: number;
 
   @IsOptional()
@@ -61,6 +64,7 @@ export class UpdatePointDto {
   @IsOptional()
   @IsInt()
   @Min(0)
+  @Max(100_000)
   position?: number;
 }
 

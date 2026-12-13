@@ -3,6 +3,7 @@ import { AccountStatus, Prisma } from "@prisma/client";
 import { PrismaService } from "../../database/prisma.service";
 import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
+import { SessionsService } from "../auth/sessions.service";
 import { syncLeadRole } from "../organization/team-leads";
 import { hashPassword, passwordErrors } from "../security/password";
 
@@ -29,6 +30,7 @@ export class UsersService {
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly sessions: SessionsService,
   ) {}
 
   async list(actorId: string, query: { page?: number; limit?: number; search?: string; status?: AccountStatus }) {
@@ -162,13 +164,16 @@ export class UsersService {
         await syncLeadRole(tx, userId, departmentId);
       }
     });
-    await this.prisma.session.deleteMany({ where: { userId } });
+    // Roles and memberships were rewritten: the next request must see them.
+    this.access.invalidate();
+    const credentialsChanged = Boolean(input.password) || input.email.toLowerCase() !== existing.email;
+    if (credentialsChanged) await this.sessions.endAll(userId);
     await this.audit.record({
       actorId,
       action: "users.update",
       resourceType: "user",
       resourceId: userId,
-      metadata: { rolesChanged: true },
+      metadata: { rolesChanged: true, passwordChanged: Boolean(input.password), emailChanged: input.email.toLowerCase() !== existing.email },
     });
     return this.get(actorId, userId);
   }
@@ -183,7 +188,8 @@ export class UsersService {
       where: { id: userId },
       data: { status: AccountStatus.DEACTIVATED, deactivatedAt: new Date() },
     });
-    await this.prisma.session.deleteMany({ where: { userId } });
+    await this.sessions.endAll(userId);
+    this.access.invalidate(userId);
     await this.audit.record({
       actorId,
       action: "users.deactivate",
@@ -199,6 +205,7 @@ export class UsersService {
       return { message: "User is already active.", data: { id: userId, status: AccountStatus.ACTIVE } };
     }
     await this.prisma.user.update({ where: { id: userId }, data: { status: AccountStatus.ACTIVE, deactivatedAt: null } });
+    this.access.invalidate(userId);
     await this.audit.record({ actorId, action: "users.reactivate", resourceType: "user", resourceId: userId });
     return { message: "User reactivated.", data: { id: userId, status: AccountStatus.ACTIVE } };
   }
@@ -213,6 +220,7 @@ export class UsersService {
     }
     const target = await this.loadManageable(actorId, "users.delete", userId);
     await this.assertNotLastPlatformAdmin(target.id);
+    await this.sessions.endAll(userId);
     try {
       await this.prisma.$transaction(async (tx) => {
         await tx.team.updateMany({ where: { leaderId: userId }, data: { leaderId: null } });
@@ -233,6 +241,7 @@ export class UsersService {
       }
       throw error;
     }
+    this.access.invalidate();
     await this.audit.record({
       actorId,
       action: "users.delete",

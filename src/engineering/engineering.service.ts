@@ -683,6 +683,7 @@ export class EngineeringService {
     }
     this.assertWorkUpdate(grants, actorId, item);
     const record = await this.prisma.workDependency.create({ data: { workItemId: id, dependsOnId } });
+    await this.audit.record({ actorId, action: "work.dependency_add", resourceType: "work_item", resourceId: id, departmentId: item.project.departmentId, metadata: { dependsOnId } });
     return { message: "Dependency recorded.", data: record };
   }
 
@@ -702,6 +703,7 @@ export class EngineeringService {
       data: { workItemId: id, authorId: actorId, body },
       include: { author: person },
     });
+    await this.audit.record({ actorId, action: "work.comment", resourceType: "work_item", resourceId: id, departmentId: item.project.departmentId, metadata: { commentId: comment.id } });
     return { message: "Comment added.", data: comment };
   }
 
