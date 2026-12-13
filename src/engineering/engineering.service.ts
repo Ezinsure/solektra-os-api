@@ -33,14 +33,16 @@ import {
   planWorkChange,
   WorkChanges,
 } from "./work-rules";
+import { RANK_GAP } from "./work-rank";
 
 const person = { select: { id: true, firstName: true, lastName: true } } as const;
 
-const workInclude = {
+export const workInclude = {
   project: { select: { id: true, key: true, name: true, departmentId: true } },
   assignee: person,
   reporter: person,
   sourceMeeting: { select: { id: true, title: true } },
+  sprint: { select: { id: true, name: true, status: true } },
   _count: { select: { comments: true } },
 } satisfies Prisma.WorkItemInclude;
 
@@ -327,6 +329,11 @@ export class EngineeringService {
       ...(query.kind ? { kind: query.kind } : {}),
       ...(query.priority ? { priority: query.priority } : {}),
       ...(query.backlog === "true" ? { status: "BACKLOG" } : query.status ? { status: query.status } : {}),
+      ...(query.sprintId === "none" ? { sprintId: null } : query.sprintId ? { sprintId: query.sprintId } : {}),
+      AND: [
+        ...(query.blocked === "true" ? [{ status: "BLOCKED" as const }] : []),
+        ...(query.overdue === "true" ? [{ status: { notIn: [...COMPLETE_STATUSES] }, dueDate: { lt: kigaliStartOfDay() } }] : []),
+      ],
       ...(query.mine === "true"
         ? { assigneeId: actorId }
         : query.unassigned === "true"
@@ -501,7 +508,7 @@ export class EngineeringService {
     const complexity = input.complexity ?? 2;
     // One statement allocates the number, creates the ticket and writes its first history entry.
     const rows = await this.prisma.$queryRaw<
-      Array<{ id: string; number: number; created_at: Date; first_name: string; last_name: string }>
+      Array<{ id: string; number: number; rank: number; created_at: Date; first_name: string; last_name: string }>
     >(Prisma.sql`
       WITH allocated AS (
         UPDATE projects SET next_number = next_number + 1
@@ -512,7 +519,7 @@ export class EngineeringService {
         INSERT INTO work_items (
           id, project_id, number, kind, title, description, work_type, status, priority, severity,
           complexity, assignee_id, reporter_id, due_date, steps_to_reproduce, expected_behavior,
-          actual_behavior, environment, source_meeting_id, source_section_id, source_point_id, created_at, updated_at
+          actual_behavior, environment, source_meeting_id, source_section_id, source_point_id, rank, created_at, updated_at
         )
         SELECT
           gen_random_uuid(), ${project.id}::uuid, allocated.number, ${input.kind}::"WorkKind", ${input.title},
@@ -522,16 +529,17 @@ export class EngineeringService {
           ${input.stepsToReproduce || null}::text, ${input.expectedBehavior || null}::text,
           ${input.actualBehavior || null}::text, ${input.environment || null}::text,
           ${source?.meetingId ?? null}::uuid, ${source?.sectionId ?? null}::uuid, ${source?.pointId ?? null}::uuid,
+          COALESCE((SELECT MAX(rank) FROM work_items WHERE project_id = ${project.id}::uuid), 0) + ${RANK_GAP},
           (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc')
         FROM allocated
-        RETURNING id, number, created_at
+        RETURNING id, number, rank, created_at
       ),
       logged AS (
         INSERT INTO work_item_history (id, work_item_id, project_id, actor_id, type, to_value, reason, created_at)
         SELECT gen_random_uuid(), created.id, ${project.id}::uuid, ${actorId}::uuid, 'CREATED', ${status}, ${source?.label ?? null}::text, created.created_at
         FROM created
       )
-      SELECT created.id, created.number, created.created_at, users.first_name, users.last_name
+      SELECT created.id, created.number, created.rank, created.created_at, users.first_name, users.last_name
       FROM created CROSS JOIN users
       WHERE users.id = ${actorId}::uuid
     `);
@@ -560,13 +568,15 @@ export class EngineeringService {
       actualBehavior: input.actualBehavior || null,
       environment: input.environment || null,
       resolution: "NONE",
-      rank: 0,
+      rank: row.rank,
       version: 1,
       blockedReason: null,
       completedAt: null,
       sourceMeetingId: source?.meetingId ?? null,
       sourceSectionId: source?.sectionId ?? null,
       sourcePointId: source?.pointId ?? null,
+      sprintId: null,
+      sprint: null,
       sourceMeeting: source ? { id: source.meetingId, title: source.meetingTitle } : null,
       createdAt: row.created_at,
       updatedAt: row.created_at,
@@ -597,7 +607,11 @@ export class EngineeringService {
     if (item.version !== input.version) {
       throw conflict(item);
     }
-    const plan = planWorkChange(item, input);
+    let sprint: { id: string; name: string; status: "PLANNED" | "ACTIVE" | "COMPLETED" } | null = item.sprint;
+    if (input.sprintId !== undefined && input.sprintId !== item.sprintId) {
+      sprint = input.sprintId ? await this.requireOpenSprint(input.sprintId, item.projectId) : null;
+    }
+    const plan = planWorkChange(item, { ...input, ...(input.sprintId !== undefined ? { sprintName: sprint?.name ?? null } : {}) });
     const { changes, history } = plan;
     if (history.length === 0 && Object.keys(changes).length === 0) {
       return { message: "Nothing to change.", data: presentWork(item) };
@@ -624,6 +638,7 @@ export class EngineeringService {
       ...(changes.priority !== undefined ? { priority: changes.priority } : {}),
       ...(changes.complexity !== undefined ? { complexity: changes.complexity } : {}),
       ...(changes.rank !== undefined ? { rank: changes.rank } : {}),
+      ...(changes.sprintId !== undefined ? { sprintId: changes.sprintId, sprint } : {}),
       ...(changes.resolution !== undefined ? { resolution: changes.resolution } : {}),
       ...(changes.assigneeId !== undefined ? { assigneeId: changes.assigneeId, assignee } : {}),
       ...(changes.dueDate !== undefined ? { dueDate: changes.dueDate ? new Date(changes.dueDate) : null } : {}),
@@ -704,6 +719,17 @@ export class EngineeringService {
     return project;
   }
 
+  /** A sprint of the same project that can still take work. A finished sprint cannot. */
+  private async requireOpenSprint(sprintId: string, projectId: string) {
+    const sprint = await this.prisma.sprint.findFirst({
+      where: { id: sprintId, projectId },
+      select: { id: true, name: true, status: true },
+    });
+    if (!sprint) throw new UnprocessableEntityException("That sprint does not belong to this project.");
+    if (sprint.status === "COMPLETED") throw new UnprocessableEntityException("A completed sprint cannot take more work.");
+    return sprint;
+  }
+
   private async requireDepartmentMember(userId: string, departmentId: string, message: string): Promise<Person> {
     const user = await this.prisma.user.findFirst({
       where: { id: userId, status: "ACTIVE", departmentMemberships: { some: { departmentId } } },
@@ -742,6 +768,7 @@ export class EngineeringService {
     if (changes.dueDate !== undefined) sets.push(Prisma.sql`due_date = ${changes.dueDate}::date`);
     if (changes.complexity !== undefined) sets.push(Prisma.sql`complexity = ${changes.complexity}`);
     if (changes.rank !== undefined) sets.push(Prisma.sql`rank = ${changes.rank}`);
+    if (changes.sprintId !== undefined) sets.push(Prisma.sql`sprint_id = ${changes.sprintId}::uuid`);
     if (changes.resolution !== undefined) sets.push(Prisma.sql`resolution = ${changes.resolution}::"BugResolution"`);
     if (changes.blockedReason !== undefined) sets.push(Prisma.sql`blocked_reason = ${changes.blockedReason}::text`);
     if (changes.completion === "set") sets.push(Prisma.sql`completed_at = (now() AT TIME ZONE 'utc')`);
@@ -778,7 +805,7 @@ export class EngineeringService {
       : null;
   }
 
-  private assertWorkUpdate(
+  assertWorkUpdate(
     grants: AccessGrant[],
     actorId: string,
     item: { assigneeId: string | null; reporterId: string; project: { departmentId: string } },
@@ -865,7 +892,7 @@ function diffRecord(before: Record<string, unknown>, after: Record<string, unkno
   return changes;
 }
 
-function presentWork(item: WorkRecord) {
+export function presentWork(item: WorkRecord) {
   const { _count, ...rest } = item;
   return { ...rest, reference: `${item.project.key}-${item.number}`, commentCount: _count.comments };
 }

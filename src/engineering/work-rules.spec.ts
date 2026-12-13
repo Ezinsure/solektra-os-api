@@ -87,4 +87,39 @@ describe("planWorkChange", () => {
   it("treats a blank description as no description", () => {
     expect(planWorkChange({ ...task, description: "Old" }, { description: "  " }).changes.description).toBeNull();
   });
+
+  describe("sprints", () => {
+    const backlogTask = { ...task, status: "BACKLOG" as const, sprintId: null, sprint: null };
+
+    it("records a sprint entry that names the old and new sprint", () => {
+      const inSprint = { ...task, sprintId: "s1", sprint: { name: "Sprint 1" } };
+      const plan = planWorkChange(inSprint, { sprintId: "s2", sprintName: "Sprint 2" });
+      expect(plan.changes.sprintId).toBe("s2");
+      expect(plan.history).toEqual([expect.objectContaining({ type: "SPRINT", fromValue: "Sprint 1", toValue: "Sprint 2" })]);
+    });
+
+    it("starts a backlog task when it joins a sprint, and says why", () => {
+      const plan = planWorkChange(backlogTask, { sprintId: "s1", sprintName: "Sprint 1" });
+      expect(plan.changes.status).toBe("TODO");
+      expect(plan.history.map((entry) => entry.type)).toEqual(["SPRINT", "STATUS"]);
+      expect(plan.history[1].reason).toBe("Added to a sprint");
+    });
+
+    it("returns a to-do task to the backlog when it leaves its sprint, but leaves other stages alone", () => {
+      const todo = { ...task, sprintId: "s1", sprint: { name: "Sprint 1" } };
+      expect(planWorkChange(todo, { sprintId: null }).changes.status).toBe("BACKLOG");
+      const started = { ...todo, status: "IN_PROGRESS" as const };
+      expect(planWorkChange(started, { sprintId: null }).changes.status).toBeUndefined();
+    });
+
+    it("keeps the stage of a bug and any status the caller asked for", () => {
+      expect(planWorkChange({ ...bug, sprintId: null, sprint: null }, { sprintId: "s1", sprintName: "Sprint 1" }).changes.status).toBeUndefined();
+      expect(planWorkChange(backlogTask, { sprintId: "s1", sprintName: "Sprint 1", status: "IN_PROGRESS" }).changes.status).toBe("IN_PROGRESS");
+    });
+
+    it("does nothing when the sprint is unchanged", () => {
+      const inSprint = { ...task, sprintId: "s1", sprint: { name: "Sprint 1" } };
+      expect(planWorkChange(inSprint, { sprintId: "s1", sprintName: "Sprint 1" }).history).toEqual([]);
+    });
+  });
 });

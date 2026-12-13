@@ -172,6 +172,19 @@ export class WorkListQueryDto extends PageQueryDto {
   @IsIn(["true", "false"])
   unassigned?: string;
 
+  /** A sprint id, or "none" for work that is in no sprint. */
+  @IsOptional()
+  @Matches(/^(none|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/, { message: "sprintId must be an id or none" })
+  sprintId?: string;
+
+  @IsOptional()
+  @IsIn(["true", "false"])
+  overdue?: string;
+
+  @IsOptional()
+  @IsIn(["true", "false"])
+  blocked?: string;
+
   @IsOptional()
   @IsIn(["rank", "number", "title", "status", "priority", "dueDate", "createdAt", "updatedAt"])
   sort?: "rank" | "number" | "title" | "status" | "priority" | "dueDate" | "createdAt" | "updatedAt";
@@ -304,6 +317,11 @@ export class UpdateWorkDto {
   @IsOptional()
   @IsEnum(BugResolution)
   resolution?: BugResolution;
+
+  /** The sprint to put the ticket in. null returns it to the backlog. */
+  @IsOptional()
+  @IsUUID()
+  sprintId?: string | null;
 
   /** Required when moving to Blocked; kept on the history entry for any status change. */
   @IsOptional()

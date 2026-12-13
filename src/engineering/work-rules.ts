@@ -41,6 +41,8 @@ export interface WorkSnapshot {
   completedAt: Date | null;
   blockedReason: string | null;
   resolution: BugResolution | null;
+  sprintId?: string | null;
+  sprint?: { name: string } | null;
 }
 
 export interface WorkPatch {
@@ -54,6 +56,10 @@ export interface WorkPatch {
   rank?: number;
   resolution?: BugResolution;
   reason?: string;
+  /** null returns the ticket to the backlog. */
+  sprintId?: string | null;
+  /** The name of the target sprint, looked up by the caller so history can name it. */
+  sprintName?: string | null;
 }
 
 export interface HistoryEntry {
@@ -77,6 +83,7 @@ export interface WorkChanges {
   rank?: number;
   resolution?: BugResolution;
   blockedReason?: string | null;
+  sprintId?: string | null;
   /** "set" stamps the completion time, "clear" removes it. */
   completion?: "set" | "clear";
 }
@@ -154,12 +161,28 @@ export function planWorkChange(item: WorkSnapshot, patch: WorkPatch): WorkPlan {
       reason: null,
     });
   }
-  if (patch.status !== undefined && patch.status !== item.status) {
-    const reason = assertStatusMove(item.kind, item.status, patch.status, patch.reason);
-    changes.status = patch.status;
-    changes.blockedReason = patch.status === "BLOCKED" ? reason : null;
-    changes.completion = isComplete(patch.status) ? (item.completedAt ? undefined : "set") : "clear";
-    history.push(entry("STATUS", item.status, patch.status, reason));
+  let status = patch.status;
+  let statusReason = patch.reason;
+  if (patch.sprintId !== undefined && patch.sprintId !== (item.sprintId ?? null)) {
+    changes.sprintId = patch.sprintId;
+    history.push(entry("SPRINT", item.sprint?.name ?? null, patch.sprintId ? (patch.sprintName ?? null) : null));
+    // A task entering a sprint is ready to start, and one leaving it returns to the backlog. Bugs keep their stage.
+    if (status === undefined && item.kind === "TASK") {
+      if (patch.sprintId && item.status === "BACKLOG") {
+        status = "TODO";
+        statusReason = "Added to a sprint";
+      } else if (!patch.sprintId && item.status === "TODO") {
+        status = "BACKLOG";
+        statusReason = "Removed from a sprint";
+      }
+    }
+  }
+  if (status !== undefined && status !== item.status) {
+    const reason = assertStatusMove(item.kind, item.status, status, statusReason);
+    changes.status = status;
+    changes.blockedReason = status === "BLOCKED" ? reason : null;
+    changes.completion = isComplete(status) ? (item.completedAt ? undefined : "set") : "clear";
+    history.push(entry("STATUS", item.status, status, reason));
   }
 
   return { changes, history };
@@ -186,5 +209,8 @@ export function describeHistory(
       return `Complexity changed from ${entryRow.fromValue} to ${entryRow.toValue}.`;
     case "TITLE":
       return "Renamed this work item.";
+    case "SPRINT":
+      if (entryRow.toValue && entryRow.fromValue) return `Moved from ${entryRow.fromValue} to ${entryRow.toValue}.`;
+      return entryRow.toValue ? `Added to ${entryRow.toValue}.` : `Removed from ${entryRow.fromValue ?? "its sprint"}.`;
   }
 }
