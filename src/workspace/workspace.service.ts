@@ -54,39 +54,114 @@ export class WorkspaceService {
 
   async search(actorId: string, query: string) {
     const term = query.trim();
-    if (term.length < 2) throw new UnprocessableEntityException("Enter at least two characters.");
+    if (term.length < 1) throw new UnprocessableEntityException("Enter something to search for.");
     const grants = await this.access.grantsFor(actorId);
-    const contains = { contains: term, mode: "insensitive" as const };
-    const results: { type: string; id: string; title: string; subtitle: string }[] = [];
-    const projectScope = visibleDepartmentIds(grants, "projects.view");
-    if (projectScope === "all" || projectScope.length > 0) {
-      const projects = await this.prisma.project.findMany({
-        where: { ...(projectScope === "all" ? {} : { departmentId: { in: projectScope } }), OR: [{ name: contains }, { key: contains }] },
-        take: 20,
-      });
-      results.push(...projects.map((project) => ({ type: "project", id: project.id, title: project.name, subtitle: project.key })));
-    }
+    const results: SearchHit[] = [];
+    const reference = parseReference(term);
+
     const taskScope = visibleDepartmentIds(grants, "tasks.view");
-    if (taskScope === "all" || taskScope.length > 0) {
-      const items = await this.prisma.workItem.findMany({
+    if (reference && (taskScope === "all" || taskScope.length > 0)) {
+      const match = await this.prisma.workItem.findFirst({
         where: {
-          ...(taskScope === "all" ? {} : { project: { departmentId: { in: taskScope } } }),
-          title: contains,
+          number: reference.number,
+          project: {
+            key: { equals: reference.key, mode: "insensitive" },
+            ...(taskScope === "all" ? {} : { departmentId: { in: taskScope } }),
+          },
         },
-        include: { project: { select: { key: true } } },
-        take: 20,
+        include: { project: { select: { id: true, key: true } } },
       });
-      results.push(...items.map((item) => ({ type: "work", id: item.id, title: item.title, subtitle: `${item.project.key}-${item.number}` })));
+      if (match) {
+        results.push(workHit(match, match.project));
+      }
     }
-    const meetingScope = visibleDepartmentIds(grants, "meetings.view");
-    if (meetingScope === "all" || meetingScope.length > 0) {
-      const meetings = await this.prisma.meeting.findMany({
-        where: { ...(meetingScope === "all" ? {} : { departmentId: { in: meetingScope } }), title: contains },
-        take: 20,
-      });
-      results.push(...meetings.map((meeting) => ({ type: "meeting", id: meeting.id, title: meeting.title, subtitle: "Meeting" })));
+
+    // A short query that looks like a reference only needs the exact match above.
+    if (!reference || term.length >= 2) {
+      const contains = { contains: term, mode: "insensitive" as const };
+      const projectScope = visibleDepartmentIds(grants, "projects.view");
+      if (term.length >= 2 && (projectScope === "all" || projectScope.length > 0)) {
+        const projects = await this.prisma.project.findMany({
+          where: { ...(projectScope === "all" ? {} : { departmentId: { in: projectScope } }), OR: [{ name: contains }, { key: contains }] },
+          orderBy: { updatedAt: "desc" },
+          take: 12,
+        });
+        results.push(
+          ...projects.map((project) => ({
+            type: "project" as const,
+            id: project.id,
+            title: project.name,
+            subtitle: project.key,
+            link: `/engineering/${project.id}`,
+            updatedAt: project.updatedAt.toISOString(),
+          })),
+        );
+      }
+      if (term.length >= 2 && (taskScope === "all" || taskScope.length > 0)) {
+        const items = await this.prisma.workItem.findMany({
+          where: {
+            ...(taskScope === "all" ? {} : { project: { departmentId: { in: taskScope } } }),
+            title: contains,
+          },
+          include: { project: { select: { id: true, key: true } } },
+          orderBy: { updatedAt: "desc" },
+          take: 12,
+        });
+        const seen = new Set(results.filter((hit) => hit.type === "work").map((hit) => hit.id));
+        for (const item of items) {
+          if (seen.has(item.id)) continue;
+          results.push(workHit(item, item.project));
+        }
+      }
+      const meetingScope = visibleDepartmentIds(grants, "meetings.view");
+      if (term.length >= 2 && (meetingScope === "all" || meetingScope.length > 0)) {
+        const meetings = await this.prisma.meeting.findMany({
+          where: { ...(meetingScope === "all" ? {} : { departmentId: { in: meetingScope } }), title: contains },
+          orderBy: { updatedAt: "desc" },
+          take: 12,
+        });
+        results.push(
+          ...meetings.map((meeting) => ({
+            type: "meeting" as const,
+            id: meeting.id,
+            title: meeting.title,
+            subtitle: "Meeting",
+            link: `/meetings/${meeting.id}`,
+            updatedAt: meeting.updatedAt.toISOString(),
+          })),
+        );
+      }
+      const peopleScope = visibleDepartmentIds(grants, "users.view");
+      if (term.length >= 2 && (peopleScope === "all" || peopleScope.length > 0)) {
+        const people = await this.prisma.user.findMany({
+          where: {
+            status: "ACTIVE",
+            ...(peopleScope === "all" ? {} : { departmentMemberships: { some: { departmentId: { in: peopleScope } } } }),
+            OR: [{ firstName: contains }, { lastName: contains }, { email: contains }],
+          },
+          orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
+          take: 8,
+          select: { id: true, firstName: true, lastName: true, email: true, updatedAt: true },
+        });
+        results.push(
+          ...people.map((person) => ({
+            type: "person" as const,
+            id: person.id,
+            title: `${person.firstName} ${person.lastName}`,
+            subtitle: person.email,
+            link: "/people",
+            updatedAt: person.updatedAt.toISOString(),
+          })),
+        );
+      }
     }
-    return { message: "Search completed.", data: results };
+
+    results.sort((a, b) => {
+      if (a.type === "work" && reference && a.subtitle.toLowerCase() === term.toLowerCase()) return -1;
+      if (b.type === "work" && reference && b.subtitle.toLowerCase() === term.toLowerCase()) return 1;
+      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+    });
+    return { message: "Search completed.", data: results.slice(0, 30) };
   }
 
   async activity(actorId: string) {
@@ -199,4 +274,31 @@ export class WorkspaceService {
       disposition: `attachment; filename="${record.fileName.split('"').join("")}"`,
     });
   }
+}
+
+export interface SearchHit {
+  type: "project" | "work" | "meeting" | "person";
+  id: string;
+  title: string;
+  subtitle: string;
+  link: string;
+  updatedAt: string;
+}
+
+/** Ticket references look like ENG-12 or eng-12. */
+function parseReference(term: string): { key: string; number: number } | null {
+  const match = /^([A-Za-z][A-Za-z0-9]{0,15})-(\d{1,9})$/.exec(term);
+  if (!match) return null;
+  return { key: match[1].toUpperCase(), number: Number(match[2]) };
+}
+
+function workHit(item: { id: string; title: string; number: number; updatedAt: Date }, project: { id: string; key: string }): SearchHit {
+  return {
+    type: "work",
+    id: item.id,
+    title: item.title,
+    subtitle: `${project.key}-${item.number}`,
+    link: `/engineering/${project.id}/work/${item.id}`,
+    updatedAt: item.updatedAt.toISOString(),
+  };
 }

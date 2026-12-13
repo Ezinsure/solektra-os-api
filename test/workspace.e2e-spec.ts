@@ -75,4 +75,33 @@ describe("Workspace services (e2e)", () => {
     expect(audit.body.data.some((entry: { action: string }) => entry.action === "files.upload")).toBe(true);
     expect(activity.body.data.some((entry: { message: string }) => entry.message.includes("files.upload"))).toBe(false);
   });
+
+  it("finds a ticket by its reference and returns a link", async () => {
+    const admin = request.agent(server());
+    const csrf = await admin.get("/api/v1/auth/csrf");
+    const login = await admin
+      .post("/api/v1/auth/login")
+      .set("x-csrf-token", csrf.body.data.csrfToken)
+      .send({ email: "admin@solektra.rw", password: "SolektraAdmin1" })
+      .expect(201);
+    const token = login.body.data.csrfToken as string;
+    const departments = await admin.get("/api/v1/departments").set("x-csrf-token", token);
+    const engineering = departments.body.data.find((department: { code: string }) => department.code === "ENG");
+    const key = `R${Date.now().toString().slice(-5)}`;
+    const project = await admin
+      .post("/api/v1/engineering/projects")
+      .set("x-csrf-token", token)
+      .send({ departmentId: engineering.id, key, name: `Ref ${key}`, ownerId: login.body.data.user.id })
+      .expect(201);
+    const work = await admin
+      .post("/api/v1/engineering/work")
+      .set("x-csrf-token", token)
+      .send({ projectId: project.body.data.id, kind: "TASK", title: "Reference lookup target", priority: "MEDIUM" })
+      .expect(201);
+    const reference = `${key}-${work.body.data.number}`;
+    const found = await admin.get(`/api/v1/workspace/search?q=${encodeURIComponent(reference)}`).set("x-csrf-token", token).expect(200);
+    const hit = found.body.data.find((result: { subtitle: string }) => result.subtitle === reference);
+    expect(hit).toMatchObject({ type: "work", title: "Reference lookup target" });
+    expect(hit.link).toBe(`/engineering/${project.body.data.id}/work/${work.body.data.id}`);
+  });
 });
