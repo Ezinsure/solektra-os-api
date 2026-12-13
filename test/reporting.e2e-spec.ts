@@ -88,7 +88,7 @@ describe("Reporting (e2e)", () => {
       .expect(201);
 
     const report = await admin
-      .get(`/api/v1/reporting/engineering?departmentId=${engineering.id}`)
+      .get(`/api/v1/reporting/portfolio?departmentId=${engineering.id}`)
       .set("x-csrf-token", token)
       .expect(200);
     const healthy = report.body.data.projects.find((project: { id: string }) => project.id === backlog.body.data.id);
@@ -96,7 +96,7 @@ describe("Reporting (e2e)", () => {
     expect(healthy.health).toBe("HEALTHY");
     expect(healthy.factors.join(" ")).toContain("not used as a health signal");
     expect(late.health).toBe("DELAYED");
-    expect(report.body.data.overdueItems.some((item: { title: string }) => item.title === "Missed commitment")).toBe(true);
+    expect(report.body.data.attention.overdueTickets.some((item: { title: string }) => item.title === "Missed commitment")).toBe(true);
 
     const management = await admin.get("/api/v1/reporting/management").set("x-csrf-token", token).expect(200);
     expect(management.body.data.departments.some((department: { department: string }) => department.department === "Engineering")).toBe(true);

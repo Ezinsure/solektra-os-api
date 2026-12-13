@@ -20,29 +20,6 @@ export class ReportingController {
     return this.reporting.personal(request.currentUser!.id);
   }
 
-  @RequirePermission("tasks.view")
-  @Get("teams/:teamId")
-  team(@Req() request: Request, @Param("teamId", ParseUUIDPipe) teamId: string) {
-    return this.reporting.team(request.currentUser!.id, teamId);
-  }
-
-  @RequirePermission("reports.view")
-  @Get("engineering")
-  engineering(
-    @Req() request: Request,
-    @Query("departmentId") departmentId?: string,
-    @Query("from") from?: string,
-    @Query("to") to?: string,
-  ) {
-    return this.reporting.engineering(request.currentUser!.id, { departmentId, from, to });
-  }
-
-  @RequirePermission("reports.view")
-  @Get("management")
-  management(@Req() request: Request, @Query("from") from?: string, @Query("to") to?: string) {
-    return this.reporting.management(request.currentUser!.id, { from, to });
-  }
-
   @RequirePermission("reports.export")
   @Get("export")
   exportReport(
