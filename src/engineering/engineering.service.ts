@@ -346,6 +346,17 @@ export class EngineeringService {
             OR: [
               { title: { contains: query.search, mode: "insensitive" } },
               ...(/^\d+$/.test(query.search) ? [{ number: Number(query.search) }] : []),
+              // Ticket references such as ENG-12 (same shape as workspace search).
+              ...(() => {
+                const match = /^([A-Za-z][A-Za-z0-9]{0,15})-(\d{1,9})$/.exec(query.search.trim());
+                if (!match) return [];
+                return [
+                  {
+                    number: Number(match[2]),
+                    project: { key: { equals: match[1].toUpperCase(), mode: "insensitive" as const } },
+                  },
+                ];
+              })(),
             ],
           }
         : {}),
