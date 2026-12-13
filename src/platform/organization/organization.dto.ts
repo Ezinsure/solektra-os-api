@@ -72,6 +72,11 @@ export class TeamListQueryDto {
   departmentId?: string;
 }
 
+export class AddTeamMemberDto {
+  @IsUUID()
+  userId!: string;
+}
+
 export class AuditQueryDto {
   @IsOptional()
   @Type(() => Number)

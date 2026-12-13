@@ -7,7 +7,7 @@ export const PERMISSIONS = [
   ["departments.view", "View departments"],
   ["departments.manage", "Create and update departments"],
   ["teams.view", "View teams"],
-  ["teams.manage", "Create and update teams"],
+  ["teams.manage", "Create and update teams and their members"],
   ["roles.view", "View roles and permissions"],
   ["roles.assign", "Assign roles"],
   ["audit.view", "View the audit log"],

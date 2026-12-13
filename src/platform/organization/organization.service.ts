@@ -5,6 +5,8 @@ import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
 import { syncLeadRole } from "./team-leads";
 
+const memberPerson = { id: true, firstName: true, lastName: true, email: true, status: true } as const;
+
 export interface AuditFilters {
   page?: number;
   limit?: number;
@@ -105,6 +107,56 @@ export class OrganizationService {
       },
     });
     return { message: "Teams retrieved.", data: teams };
+  }
+
+  async getTeam(actorId: string, id: string) {
+    const team = await this.loadTeam(id);
+    await this.access.assert(actorId, "teams.view", { departmentId: team.departmentId });
+    return { message: "Team retrieved.", data: this.presentTeam(team) };
+  }
+
+  async addMember(actorId: string, teamId: string, userId: string) {
+    const team = await this.loadTeam(teamId);
+    await this.access.assert(actorId, "teams.manage", { departmentId: team.departmentId });
+    await this.assertInDepartment(userId, team.departmentId, "The person must be an active member of the team's department.");
+    const member = await this.prisma.teamMembership.upsert({
+      where: { userId_teamId: { userId, teamId } },
+      update: {},
+      create: { userId, teamId },
+      include: { user: { select: memberPerson } },
+    });
+    this.access.invalidate();
+    await this.audit.record({
+      actorId,
+      action: "teams.member_added",
+      resourceType: "team",
+      resourceId: teamId,
+      departmentId: team.departmentId,
+      metadata: { userId },
+    });
+    return { message: "Team member added.", data: member.user };
+  }
+
+  async removeMember(actorId: string, teamId: string, userId: string) {
+    const team = await this.loadTeam(teamId);
+    await this.access.assert(actorId, "teams.manage", { departmentId: team.departmentId });
+    if (team.leaderId === userId) {
+      throw new UnprocessableEntityException("The team lead cannot be removed. Choose a new lead first.");
+    }
+    const removed = await this.prisma.teamMembership.deleteMany({ where: { teamId, userId } });
+    if (removed.count === 0) {
+      throw new NotFoundException("That person is not a member of this team.");
+    }
+    this.access.invalidate();
+    await this.audit.record({
+      actorId,
+      action: "teams.member_removed",
+      resourceType: "team",
+      resourceId: teamId,
+      departmentId: team.departmentId,
+      metadata: { userId },
+    });
+    return { message: "Team member removed.", data: { userId } };
   }
 
   async deleteDepartment(actorId: string, id: string) {
@@ -221,6 +273,34 @@ export class OrganizationService {
     return { message: "Team deleted.", data: { id } };
   }
 
+  private async loadTeam(id: string) {
+    const team = await this.prisma.team.findUnique({
+      where: { id },
+      include: {
+        department: { select: { id: true, name: true, code: true } },
+        leader: { select: { id: true, firstName: true, lastName: true } },
+        memberships: { include: { user: { select: memberPerson } }, orderBy: { user: { lastName: "asc" } } },
+        _count: { select: { memberships: true } },
+      },
+    });
+    if (!team) throw new NotFoundException("Team not found.");
+    return team;
+  }
+
+  private presentTeam(team: Awaited<ReturnType<OrganizationService["loadTeam"]>>) {
+    return {
+      id: team.id,
+      name: team.name,
+      description: team.description,
+      departmentId: team.departmentId,
+      leaderId: team.leaderId,
+      leader: team.leader,
+      department: team.department,
+      _count: team._count,
+      members: team.memberships.map((membership) => membership.user),
+    };
+  }
+
   private async assertCanLead(userId: string, departmentId: string) {
     const member = await this.prisma.user.findFirst({
       where: { id: userId, status: "ACTIVE", departmentMemberships: { some: { departmentId } } },
@@ -228,6 +308,16 @@ export class OrganizationService {
     });
     if (!member) {
       throw new UnprocessableEntityException({ message: "Validation failed.", errors: { leaderId: ["The leader must be an active member of the team's department."] } });
+    }
+  }
+
+  private async assertInDepartment(userId: string, departmentId: string, message: string) {
+    const member = await this.prisma.user.findFirst({
+      where: { id: userId, status: "ACTIVE", departmentMemberships: { some: { departmentId } } },
+      select: { id: true },
+    });
+    if (!member) {
+      throw new UnprocessableEntityException(message);
     }
   }
 

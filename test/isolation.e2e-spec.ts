@@ -146,7 +146,10 @@ describe("Department isolation matrix (e2e)", () => {
       { name: "deactivate an Engineering user", method: "post", path: `/users/${ids.engUser}/deactivate` },
       { name: "delete an Engineering user", method: "delete", path: `/users/${ids.engUser}` },
       { name: "create a user in Engineering", method: "post", path: "/users", body: { email: `intruder-${stamp}@solektra.rw`, firstName: "In", lastName: "Truder", password: PASSWORD, departmentIds: [engineeringId], teamIds: [], roles: [{ roleKey: "department_admin", departmentId: engineeringId }] } },
+      { name: "read an Engineering team", method: "get", path: `/teams/${ids.team}` },
       { name: "rename an Engineering team", method: "patch", path: `/teams/${ids.team}`, body: { name: "Hacked" } },
+      { name: "add a team member", method: "post", path: `/teams/${ids.team}/members`, body: { userId: ids.engUser } },
+      { name: "remove a team member", method: "delete", path: `/teams/${ids.team}/members/${ids.engUser}` },
       { name: "delete an Engineering team", method: "delete", path: `/teams/${ids.team}` },
       { name: "create a team in Engineering", method: "post", path: "/teams", body: { departmentId: engineeringId, name: `${marker} intruder` } },
       { name: "list people available for an Engineering meeting", method: "get", path: `/meetings/people?departmentId=${engineeringId}` },
@@ -261,6 +264,7 @@ describe("Department isolation matrix (e2e)", () => {
     expect(await prisma.workItem.count({ where: { projectId: ids.project } })).toBe(2);
     expect(await prisma.comment.count({ where: { workItemId: ids.ticket } })).toBe(0);
     expect(await prisma.projectMember.count({ where: { projectId: ids.project, userId: ids.engUser } })).toBe(0);
+    expect(await prisma.teamMembership.count({ where: { teamId: ids.team, userId: ids.engUser } })).toBe(0);
     expect(await prisma.team.count({ where: { departmentId: engineeringId, name: { contains: "intruder" } } })).toBe(0);
     expect(await prisma.user.count({ where: { email: { startsWith: "intruder-" } } })).toBe(0);
     expect(await prisma.sprint.count({ where: { projectId: ids.project } })).toBe(1);

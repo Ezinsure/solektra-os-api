@@ -113,6 +113,30 @@ describe("Organization administration (e2e)", () => {
     expect(after.body.data.some((team: { id: string }) => team.id === teamId)).toBe(false);
   });
 
+  it("adds and removes people on the team itself", async () => {
+    const member = await createUser(engineeringId, "onteam", "employee");
+    const outsider = await createUser(salesId, "offteam", "employee");
+    const created = await post(admin, "/teams", { departmentId: engineeringId, name: `Roster ${stamp}` }).expect(201);
+    const teamId = created.body.data.id as string;
+
+    await post(admin, `/teams/${teamId}/members`, { userId: member.id }).expect(201);
+    const listed = await get(admin, `/teams/${teamId}`).expect(200);
+    expect(listed.body.data.members.map((person: { id: string }) => person.id)).toContain(member.id);
+
+    await post(admin, `/teams/${teamId}/members`, { userId: outsider.id }).expect(422);
+    await del(admin, `/teams/${teamId}/members/${member.id}`).expect(200);
+    const after = await get(admin, `/teams/${teamId}`).expect(200);
+    expect(after.body.data.members.map((person: { id: string }) => person.id)).not.toContain(member.id);
+
+    await patch(admin, `/teams/${teamId}`, { name: `Roster ${stamp}`, leaderId: member.id }).expect(200);
+    const refused = await del(admin, `/teams/${teamId}/members/${member.id}`).expect(422);
+    expect(refused.body.message).toMatch(/team lead/i);
+
+    const foreign = await post(admin, "/teams", { departmentId: salesId, name: `Roster foreign ${stamp}` }).expect(201);
+    await post(deptAdmin, `/teams/${foreign.body.data.id}/members`, { userId: outsider.id }).expect(403);
+    await get(deptAdmin, `/teams/${foreign.body.data.id}`).expect(403);
+  });
+
   it("lets a department administrator edit teams only in their department", async () => {
     const team = await post(deptAdmin, "/teams", { departmentId: engineeringId, name: `Edit ${stamp}` }).expect(201);
     await patch(deptAdmin, `/teams/${team.body.data.id}`, { name: `Edited ${stamp}`, description: "Renamed" }).expect(200);
