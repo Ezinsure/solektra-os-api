@@ -1,8 +1,6 @@
 node_modules/
 dist/
 coverage/
-.env
-.env.local
 .env.test.local
 *.log
 *.tsbuildinfo
@@ -10,3 +8,4 @@ coverage/
 prisma/*.db
 storage/
 Thumbs.db
+config.bat
