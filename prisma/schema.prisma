@@ -440,6 +440,10 @@ model WorkItem {
   @@index([projectId, assigneeId])
   @@index([projectId, rank])
   @@index([assigneeId, status])
+  // Period reports filter finished tickets by assignee or project and completed_at.
+  @@index([assigneeId, completedAt])
+  @@index([projectId, completedAt])
+  @@index([projectId, createdAt])
   @@index([sourcePointId])
   @@index([sprintId, rank])
   @@map("work_items")
