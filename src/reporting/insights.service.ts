@@ -1,8 +1,9 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../database/prisma.service";
 import { describeActivity } from "../engineering/activity";
 import { AccessService } from "../platform/access/access.service";
+import { visibleDepartmentIds } from "../platform/access/catalog";
 import { AuditService } from "../platform/audit/audit.service";
 import { dayKeys, idealBurndown, lastWeeks, pivotFlow, previousRange, resolveRange, round1, weekKeys, type Range } from "./flow";
 import { DONE, dueEnd, inDepartments, local, stamp, type Scope } from "./insights.sql";
@@ -38,6 +39,16 @@ interface ProjectRow {
   completed: number;
   due_completed: number;
   on_time: number;
+}
+
+/** The most people one table lists. Beyond it the reader narrows by department or team. */
+const PEOPLE_LIMIT = 500;
+
+interface Audience {
+  /** Departments where the caller holds the delivery-insight permission. Empty when they hold it nowhere. */
+  admin: Scope;
+  ledTeams: Array<{ id: string; name: string; departmentId: string }>;
+  work: Scope;
 }
 
 const HEALTH_ORDER: Record<string, number> = { DELAYED: 0, AT_RISK: 1, HEALTHY: 2, ON_HOLD: 3, COMPLETED: 4 };
@@ -571,14 +582,127 @@ export class InsightsService {
   }
 
   /**
+   * Whom the caller may see delivery figures for. Administrators hold the permission for whole departments.
+   * A team lead holds no such permission but sees the members of the teams they lead, and nobody else.
+   * `work` is where the figures are counted: the departments of both.
+   */
+  private async audience(actorId: string): Promise<Audience> {
+    const [grants, ledTeams] = await Promise.all([
+      this.access.grantsFor(actorId),
+      this.prisma.team.findMany({ where: { leaderId: actorId }, select: { id: true, name: true, departmentId: true }, orderBy: { name: "asc" } }),
+    ]);
+    const admin = visibleDepartmentIds(grants, "performance.view");
+    if (admin !== "all" && admin.length === 0 && ledTeams.length === 0) {
+      throw new ForbiddenException("You do not have permission to perform this action.");
+    }
+    const work: Scope = admin === "all" ? "all" : [...new Set([...admin, ...ledTeams.map((team) => team.departmentId)])];
+    return { admin, ledTeams, work };
+  }
+
+  /**
+   * Everyone in one table for a period: what each person finished, how much of it was on time, and what they hold now.
+   * One aggregate pass for all of them. Listed by name, sortable by the reader, never ranked or scored.
+   */
+  async people(actorId: string, query: { departmentId?: string; teamId?: string; from?: string; to?: string }) {
+    const audience = await this.audience(actorId);
+    const mayDepartment = (id: string) => audience.admin === "all" || audience.admin.includes(id);
+    if (query.departmentId && !mayDepartment(query.departmentId) && !audience.ledTeams.some((team) => team.departmentId === query.departmentId)) {
+      throw new NotFoundException("Department not found.");
+    }
+    if (query.teamId) {
+      const team = await this.prisma.team.findUnique({ where: { id: query.teamId }, select: { id: true, departmentId: true } });
+      if (!team || !(mayDepartment(team.departmentId) || audience.ledTeams.some((led) => led.id === team.id))) throw new NotFoundException("Team not found.");
+    }
+    const range = resolveRange(query.from, query.to);
+    const today = this.today();
+    const finished = Prisma.sql`w.completed_at >= ${stamp(range.from)} AND w.completed_at <= ${stamp(range.to)}`;
+    const narrow = [
+      query.departmentId ? Prisma.sql`AND u.id IN (SELECT user_id FROM department_memberships WHERE department_id = ${query.departmentId}::uuid)` : Prisma.empty,
+      query.teamId ? Prisma.sql`AND u.id IN (SELECT user_id FROM team_memberships WHERE team_id = ${query.teamId}::uuid)` : Prisma.empty,
+    ];
+    const rows = await this.prisma.$queryRaw<Array<{ id: string; first_name: string; last_name: string; delivered: number; points: number; due: number; on_time: number; open: number; blocked: number; overdue: number }>>(Prisma.sql`
+      SELECT u.id, u.first_name, u.last_name,
+        COUNT(w.id) FILTER (WHERE ${finished})::int AS delivered,
+        COALESCE(SUM(w.complexity) FILTER (WHERE ${finished}), 0)::int AS points,
+        COUNT(w.id) FILTER (WHERE ${finished} AND w.due_date IS NOT NULL)::int AS due,
+        COUNT(w.id) FILTER (WHERE ${finished} AND w.due_date IS NOT NULL AND w.completed_at < ${dueEnd("w.due_date")})::int AS on_time,
+        COUNT(w.id) FILTER (WHERE w.status NOT IN ${DONE})::int AS open,
+        COUNT(w.id) FILTER (WHERE w.status = 'BLOCKED')::int AS blocked,
+        COUNT(w.id) FILTER (WHERE w.status NOT IN ${DONE} AND w.due_date < ${today}::date)::int AS overdue
+      FROM users u
+      LEFT JOIN work_items w ON w.assignee_id = u.id
+        AND (w.status NOT IN ${DONE} OR w.completed_at >= ${stamp(range.from)})
+        AND w.project_id IN (SELECT p.id FROM projects p WHERE ${inDepartments(audience.work, "p.department_id")})
+      WHERE u.status = 'ACTIVE' AND u.id IN (${this.visiblePeople(audience)}) ${narrow[0]} ${narrow[1]}
+      GROUP BY u.id, u.first_name, u.last_name
+      ORDER BY lower(u.last_name), lower(u.first_name), u.id
+      LIMIT ${PEOPLE_LIMIT + 1}
+    `);
+    const [teams, departments] = await Promise.all([
+      this.prisma.team.findMany({
+        where: audience.admin === "all" ? {} : { OR: [{ departmentId: { in: audience.admin } }, { id: { in: audience.ledTeams.map((team) => team.id) } }] },
+        select: { id: true, name: true, departmentId: true },
+        orderBy: { name: "asc" },
+      }),
+      this.prisma.department.findMany({
+        where: audience.work === "all" ? {} : { id: { in: audience.work } },
+        select: { id: true, name: true },
+        orderBy: { name: "asc" },
+      }),
+    ]);
+    await this.audit.record({
+      actorId,
+      action: "insights.people.view",
+      resourceType: "user",
+      metadata: { from: range.fromKey, to: range.toKey, departmentId: query.departmentId ?? null, teamId: query.teamId ?? null },
+    });
+    return {
+      message: "People retrieved.",
+      data: {
+        period: { from: range.fromKey, to: range.toKey, timezone: "Africa/Kigali" },
+        disclaimer: "Listed by name. Tickets differ in size, risk, and how much help they need, so these figures are not a ranking. Compare a person with their own earlier periods.",
+        truncated: rows.length > PEOPLE_LIMIT,
+        people: rows.slice(0, PEOPLE_LIMIT).map((row) => ({
+          userId: row.id,
+          name: `${row.first_name} ${row.last_name}`,
+          finished: row.delivered,
+          points: row.points,
+          onTimeRate: rate(row.on_time, row.due),
+          onTimeMeasured: row.due,
+          open: row.open,
+          blocked: row.blocked,
+          overdue: row.overdue,
+        })),
+        filters: { teams, departments },
+      },
+    };
+  }
+
+  private visiblePeople(audience: Audience): Prisma.Sql {
+    const parts: Prisma.Sql[] = [];
+    if (audience.admin === "all" || audience.admin.length > 0) {
+      parts.push(Prisma.sql`SELECT dm.user_id FROM department_memberships dm WHERE ${inDepartments(audience.admin, "dm.department_id")}`);
+    }
+    if (audience.ledTeams.length > 0) {
+      parts.push(Prisma.sql`SELECT tm.user_id FROM team_memberships tm WHERE tm.team_id = ANY(${audience.ledTeams.map((team) => team.id)}::uuid[])`);
+    }
+    return Prisma.join(parts, " UNION ");
+  }
+
+  /**
    * Several dimensions of one person's delivery, each set against the same person's previous period.
    * There is no combined score and no comparison with other people. The view needs its own permission and is audited.
    */
   async person(actorId: string, userId: string, query: { from?: string; to?: string }) {
-    const scope = await this.access.departmentScope(actorId, "performance.view");
-    const memberships = await this.prisma.departmentMembership.findMany({ where: { userId }, select: { departmentId: true } });
-    const subject = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, firstName: true, lastName: true } });
-    const visible = scope === "all" || memberships.some((membership) => scope.includes(membership.departmentId));
+    const audience = await this.audience(actorId);
+    const scope = audience.work;
+    const [memberships, teamLinks, subject] = await Promise.all([
+      this.prisma.departmentMembership.findMany({ where: { userId }, select: { departmentId: true } }),
+      this.prisma.teamMembership.findMany({ where: { userId, teamId: { in: audience.ledTeams.map((team) => team.id) } }, select: { teamId: true } }),
+      this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, firstName: true, lastName: true } }),
+    ]);
+    const byDepartment = audience.admin === "all" || memberships.some((membership) => audience.admin.includes(membership.departmentId));
+    const visible = byDepartment || teamLinks.length > 0;
     if (!subject || !visible) throw new NotFoundException("User not found.");
     const range = resolveRange(query.from, query.to);
     const previous = previousRange(range);

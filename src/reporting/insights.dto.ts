@@ -20,6 +20,12 @@ export class PortfolioQueryDto extends PeriodQueryDto {
   departmentId?: string;
 }
 
+export class PeopleQueryDto extends PortfolioQueryDto {
+  @IsOptional()
+  @IsUUID()
+  teamId?: string;
+}
+
 export class ExportQueryDto extends PortfolioQueryDto {
   @IsOptional()
   @IsIn(["engineering", "management"])

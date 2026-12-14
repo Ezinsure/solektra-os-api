@@ -261,7 +261,7 @@ describe("Dashboards and insight (e2e)", () => {
   });
 
   describe("individual insight", () => {
-    it("needs its own permission, so a team lead and the person themselves are refused", async () => {
+    it("is refused to a team lead who does not lead the person's team, and to the person themselves", async () => {
       await get(lead, `/reporting/people/${workerId}`).expect(403);
       await get(worker, `/reporting/people/${workerId}`).expect(403);
     });
@@ -293,6 +293,63 @@ describe("Dashboards and insight (e2e)", () => {
 
     it("does not show a person from another department to a department administrator", async () => {
       await get(foreignAdmin, `/reporting/people/${workerId}`).expect(404);
+    });
+  });
+
+  describe("people for a period", () => {
+    const names = (response: { body: { data: { people: Array<{ userId: string }> } } }) => response.body.data.people.map((entry) => entry.userId);
+
+    it("lists everyone in scope by name, with delivery and current load, and never a rank or a score", async () => {
+      const response = await get(admin, `/reporting/people?teamId=${teamId}`).expect(200);
+      const row = response.body.data.people.find((entry: { userId: string }) => entry.userId === workerId);
+      expect(row).toMatchObject({ finished: 1, points: 3, onTimeRate: 100, onTimeMeasured: 1, open: 1, blocked: 1, overdue: 0 });
+      expect(response.body.data.disclaimer).toContain("not a ranking");
+
+      const keys = [...keysOf(response.body.data)].map((key) => key.toLowerCase());
+      expect(keys.filter((key) => /rank|score|rating|leaderboard|percentile/.test(key))).toEqual([]);
+
+      const everyone = await get(admin, "/reporting/people").expect(200);
+      const sorted = [...everyone.body.data.people].map((entry: { name: string }) => entry.name.split(" ").reverse().join(" ").toLowerCase());
+      expect(sorted).toEqual([...sorted].sort());
+      expect(everyone.body.data.filters.teams.some((entry: { id: string }) => entry.id === teamId)).toBe(true);
+    });
+
+    it("keeps a department administrator to their own department", async () => {
+      const response = await get(foreignAdmin, "/reporting/people").expect(200);
+      expect(names(response)).not.toContain(workerId);
+      await get(foreignAdmin, `/reporting/people?teamId=${teamId}`).expect(404);
+      await get(foreignAdmin, `/reporting/people?departmentId=${engineeringId}`).expect(404);
+    });
+
+    it("refuses people who neither hold the permission nor lead a team", async () => {
+      await get(worker, "/reporting/people").expect(403);
+      await get(lead, "/reporting/people").expect(403);
+    });
+
+    it("lets a team lead see the members of the teams they lead, and only them", async () => {
+      // A separate lead and team, so the other tests keep the lead they rely on.
+      const owner = await createUser(engineeringId, "peoplelead", "team_lead");
+      const ownerSession = await login(owner.email, PASSWORD);
+      const ledTeam = (await post(admin, "/teams", { departmentId: engineeringId, name: `Led team ${stamp}`, leaderId: owner.id }).expect(201)).body.data.id as string;
+      await post(admin, `/teams/${ledTeam}/members`, { userId: workerId }).expect(201);
+
+      const response = await get(ownerSession, "/reporting/people").expect(200);
+      expect(names(response)).toContain(workerId);
+      expect(names(response)).not.toContain(bystander.userId);
+      expect(response.body.data.filters.teams.map((entry: { id: string }) => entry.id)).toEqual([ledTeam]);
+
+      const row = response.body.data.people.find((entry: { userId: string }) => entry.userId === workerId);
+      expect(row).toMatchObject({ finished: 1, open: 1, blocked: 1 });
+
+      await get(ownerSession, `/reporting/people/${workerId}`).expect(200);
+      await get(ownerSession, `/reporting/people/${bystander.userId}`).expect(404);
+      await get(ownerSession, `/reporting/people?teamId=${teamId}`).expect(404);
+      await get(ownerSession, `/reporting/people?departmentId=${otherDepartmentId}`).expect(404);
+    });
+
+    it("rejects malformed filters and impossible periods", async () => {
+      await get(admin, "/reporting/people?teamId=nope").expect(422);
+      await get(admin, "/reporting/people?from=2026-12-10&to=2026-12-01").expect(422);
     });
   });
 

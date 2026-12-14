@@ -1,7 +1,7 @@
 import { Controller, Get, Param, ParseUUIDPipe, Query, Req } from "@nestjs/common";
 import { Request } from "express";
 import { RequirePermission } from "../platform/access/auth.decorators";
-import { PeriodQueryDto, PortfolioQueryDto } from "./insights.dto";
+import { PeopleQueryDto, PeriodQueryDto, PortfolioQueryDto } from "./insights.dto";
 import { InsightsService } from "./insights.service";
 
 @Controller("reporting")
@@ -32,7 +32,14 @@ export class InsightsController {
     return this.insights.team(request.currentUser!.id, teamId);
   }
 
-  @RequirePermission("performance.view")
+  /** Who may see whom is decided in the service: administrators by department, team leads by the teams they lead. */
+  @RequirePermission("tasks.view")
+  @Get("people")
+  people(@Req() request: Request, @Query() query: PeopleQueryDto) {
+    return this.insights.people(request.currentUser!.id, query);
+  }
+
+  @RequirePermission("tasks.view")
   @Get("people/:userId")
   person(@Req() request: Request, @Param("userId", ParseUUIDPipe) userId: string, @Query() query: PeriodQueryDto) {
     return this.insights.person(request.currentUser!.id, userId, query);

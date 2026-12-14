@@ -187,6 +187,8 @@ describe("Department isolation matrix (e2e)", () => {
       { name: "read a project overview", method: "get", path: `/reporting/projects/${ids.project}/overview` },
       { name: "read a team's workload", method: "get", path: `/reporting/teams/${ids.team}` },
       { name: "read a person's delivery insight", method: "get", path: `/reporting/people/${ids.engUser}` },
+      { name: "list Engineering people for a period", method: "get", path: `/reporting/people?departmentId=${engineeringId}` },
+      { name: "list an Engineering team's people for a period", method: "get", path: `/reporting/people?teamId=${ids.team}` },
       // Meetings
       { name: "read a meeting", method: "get", path: `/meetings/${ids.meeting}` },
       { name: "edit a meeting", method: "patch", path: `/meetings/${ids.meeting}`, body: { title: "Hacked" } },
